@@ -5,6 +5,8 @@
 [profile]
 written = "2026-10-25"
 commit = "d1b158cb7033c7d14d25f6dd38b161bf1bcc7956"
+# One household reads each stack; one collector process is the only writer of its records.
+scale = { users = 5, concurrent_writers = 1 }
 crown_jewels = [
   "the Sense account credentials (SENSE_COLLECTOR_API_USERNAME / _API_PASSWORD) and the session access_token they mint, which authorises the realtime WebSocket and every REST call for the household's monitor",
   "the InfluxDB write token (SENSE_COLLECTOR_INFLUXDB_TOKEN), which can write to (and with a broad token, read or delete) the user's whole InfluxDB org",
