@@ -30,8 +30,19 @@ name: sense-collector
 # oom_score_adj: when the shared Docker VM runs out of memory, the kernel kills the highest
 # score first. The stacks rank last (-500, never -1000: a service that may never be killed
 # leaves nothing to free when it is the one that grew); e2e and test services rank first (500).
+
+# Capped log files on every service: docker's default (json-file, uncapped) lets one outage that
+# logs a traceback per retry fill the node's disk. Literal values: an interpolated one would be
+# read from an env file the repo does not commit.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 x-collector: &collector
   image: ${SENSE_IMAGE:-sense-collector:local}
+  logging: *logging
   restart: unless-stopped
   oom_score_adj: -500
 
@@ -47,6 +58,7 @@ x-influx-init: &influx-init
 
 x-influx: &influx
   image: influxdb:2.7
+  logging: *logging
   environment: *influx-init
   healthcheck:
     test: ["CMD", "influx", "ping"]
@@ -58,6 +70,7 @@ x-influx: &influx
 
 x-grafana: &grafana
   image: grafana/grafana:11.3.0
+  logging: *logging
   environment: &grafana-env
     GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
     GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
@@ -201,6 +214,7 @@ services:
   sense_fake:
     profiles: [demo, e2e]
     image: ${SENSE_FAKE_IMAGE:-sense-collector-fake:local}
+    logging: *logging
     environment:
       SENSE_FAKE_PORT: "8080"
       SENSE_FAKE_MONITOR_ID: "${SENSE_FAKE_MONITOR_ID:-12345}"

@@ -10,6 +10,7 @@ import asyncio
 import logging
 import os
 import re
+import signal
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -601,6 +602,23 @@ class TestMain:
             await main()
         collector.close.assert_awaited_once()
         storage.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_platform_without_signal_handlers_runs_and_says_so(self, caplog):
+        collector, storage = AsyncMock(), AsyncMock()
+        loop = asyncio.get_running_loop()
+        with (
+            caplog.at_level(logging.WARNING),
+            patch.object(loop, "add_signal_handler", side_effect=NotImplementedError),
+            patch("app.main.validate_environment"),
+            patch("app.main.create_collector", return_value=(collector, storage)),
+            patch("app.main.run_collector_tasks", new=AsyncMock()) as run,
+        ):
+            await main()
+        run.assert_awaited_once()
+        for sig in ("SIGTERM", "SIGINT"):
+            number = int(getattr(signal, sig))
+            assert f"No graceful shutdown on signal {number}" in caplog.text, sig
 
     @pytest.mark.asyncio
     async def test_a_fatal_error_exits_non_zero_after_cleanup(self):

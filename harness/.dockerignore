@@ -1,5 +1,5 @@
 # Build context for the fake-Sense harness image (`make harness-build`). The Dockerfile COPYs
-# fake_sense.py alone; nothing below may reach the builder at any depth.
+# fake_sense.py and logging_config.py alone; nothing below may reach the builder at any depth.
 
 # Python bytecode
 **/__pycache__/

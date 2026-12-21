@@ -12,18 +12,6 @@ paths = ["app", "harness"]
 # suppressing anything is itself a red — it can never bless forever. This is the per-SITE
 # lever (rule stays live everywhere else); it is NOT [rules.deferred], which hides a whole
 # rule and is the owner's call.
-#
-# The T201 entry is the class luxlint recognises for `.claude/hooks/**` (0.39.1) and, since
-# 0.42.0, for `health/check.py` fleet-wide: "printing to stdout IS the protocol." T20 bans
-# print in APPLICATION code because it bypasses the log aggregator — correct, and enforced
-# everywhere else here. (The check.py carve-out that used to sit here was removed when 0.42.0
-# made it a fleet path-ignore — a carve-out that suppresses nothing is itself a red.)
-[[allowlist.ruff]]
-code     = "T201"
-file     = "fake_sense.py"
-match    = "print("
-evidence = "Standalone Sense-cloud emulator started as a container CMD (harness/Dockerfile); the one startup banner (flush=True) is read via `docker logs` by the e2e harness. The module configures no logging at all — stdout is deliberately its only output, the 'standalone script whose purpose is stdout' class the T20 carve-out already describes for scripts/ and ops/. Never reached by application code."
-
 [[allowlist.ruff]]
 code     = "S324"
 file     = "fake_sense.py"

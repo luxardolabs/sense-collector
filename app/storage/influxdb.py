@@ -230,7 +230,7 @@ class InfluxDBStorage:
         """Close the async client if open (releases the aiohttp session), ignoring errors."""
         if self.client is not None:
             # swallowed-exceptions: best-effort release of the aiohttp session on shutdown;
-            # a failure here must not stop the rest of the teardown from running.
+            # a failure here must not stop the rest of the teardown from running. (added 2026-09-05)
             with contextlib.suppress(OSError, InfluxDBError):
                 await self.client.close()
             self.client = None

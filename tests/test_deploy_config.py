@@ -375,3 +375,31 @@ def test_the_prod_bb_targets_drive_the_prod_bb_stack() -> None:
         recipe = re.search(rf"^{target}:.*\n((?:\t.*\n)+)", makefile, re.M)
         assert recipe, target
         assert f"$(PROD_BB_DC) {verb}" in recipe[1], (target, recipe[1])
+
+
+def test_every_stack_caps_its_log_files() -> None:
+    """docker's default driver never rotates: an outage that logs on every retry would fill
+    the node's disk."""
+    compose = (REPO / "compose.yml").read_text()
+    cap = compose.split("x-logging: &logging\n")[1].split("\n\n")[0]
+    assert 'max-size: "10m"' in cap
+    assert 'max-file: "5"' in cap
+    for anchor in (
+        "x-collector: &collector",
+        "x-influx: &influx",
+        "x-grafana: &grafana",
+    ):
+        assert "logging: *logging" in compose.split(anchor)[1].split("\nx-")[0], anchor
+    assert "logging: *logging" in _service(compose, "sense_fake")
+
+
+def test_the_image_ships_compiled_and_freshly_patched() -> None:
+    """appuser cannot write __pycache__, and a cached apt layer never gets a security fix."""
+    dockerfile = (REPO / "Dockerfile").read_text()
+    production = dockerfile.split(" AS production")[1].split("\nFROM ")[0]
+    assert production.index("ARG OS_UPGRADE_DATE") < production.index(
+        "RUN apt-get update && apt-get upgrade"
+    )
+    compiled = production.index("python -m compileall -q -j 0 /app")
+    assert production.index("COPY app /app/app") < compiled
+    assert compiled < production.index("USER appuser")

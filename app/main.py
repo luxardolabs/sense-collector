@@ -1,7 +1,6 @@
 import asyncio
 import base64
 import binascii
-import contextlib
 import logging
 import os
 import signal
@@ -288,9 +287,14 @@ async def main() -> None:
     # add_signal_handler is the asyncio-correct way to catch signals on the running loop.
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
-        # add_signal_handler is unavailable on some platforms (e.g. Windows).
-        with contextlib.suppress(NotImplementedError):
+        try:
             loop.add_signal_handler(sig, _handle_signal, sig)
+        except NotImplementedError:
+            # Some platforms (e.g. Windows) have no loop signal handlers.
+            logger.warning(
+                "No graceful shutdown on signal %s: this platform's event loop cannot handle it",
+                sig,
+            )
 
     try:
         # Create collector and storage instances (opens the clients + authenticates once).
@@ -301,7 +305,7 @@ async def main() -> None:
         await run_collector_tasks(collector, shutdown_event)
 
     # swallowed-exceptions: top-level fatal handler — it logs the full
-    # traceback and exits non-zero, which IS handling; the container restarts.
+    # traceback and exits non-zero, which IS handling; the container restarts. (added 2026-09-05)
     except Exception as e:
         logger.error("Fatal error in main: %s", e, exc_info=True)
         sys.exit(1)
@@ -314,7 +318,7 @@ async def main() -> None:
                 await collector.close()
                 logger.info("Collector session closed")
             # swallowed-exceptions: teardown must not abort the rest of
-            # cleanup; InfluxDB still needs closing after this.
+            # cleanup; InfluxDB still needs closing after this. (added 2026-09-05)
             except Exception as e:
                 logger.error("Error closing collector session: %s", e)
 
@@ -322,7 +326,7 @@ async def main() -> None:
             try:
                 await influxdb_storage.close()
             # swallowed-exceptions: last step of teardown on the way out of the process;
-            # there is nothing left to protect and the exit path must not raise.
+            # there is nothing left to protect and the exit path must not raise. (added 2026-09-05)
             except Exception as e:
                 logger.error("Error shutting down InfluxDB storage: %s", e)
 

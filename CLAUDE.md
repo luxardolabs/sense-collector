@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-<!-- luxarch:claude-pointer asset v16 - DO NOT edit this marker line; it is how repo.claude_pointer_present knows your copy is current. Re-emit with `luxarch --emit claude-pointer`. -->
+<!-- luxarch:claude-pointer asset v18 - DO NOT edit this marker line; it is how repo.claude_pointer_present knows your copy is current. Re-emit with `luxarch --emit claude-pointer`. -->
 
 ## How to work here (fleet conduct — read the standard, not just this block)
 
@@ -20,15 +20,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - **Ask** — deleting anything; changing scope; a deferral/allowlist/exemption; publishing outward (pushing another repo, a force-push, a history rewrite); a genuine product fork where the choice is taste, not correctness.
 - **Do it** — aligning code to a ratified standard or a guard red; anything you have evidence for that is reversible in one commit. The standard already decided; say what you did.
-- **Work what you find.** A finding in the work at hand is fixed in that change, with its test; the only other routes are `/escalate` for another repo's guard or emitted asset and one question to the owner, never a follow-up issue, `dropped`, a stated limit or a self-parked `on_hold` (the conduct standard, "Work what you find; never defer it").
+- **Work what you find.** A finding you can fix is fixed in that change, with its test; the only other routes are `/escalate` for another repo's guard or emitted asset and, when it is the owner's call, its own issue filed at once `on_hold` with `waiting_on: "owner: <the question?>"`; never filed `todo` for later, `dropped`, a stated limit, a self-parked `on_hold` or left in chat (the conduct standard, "Work what you find; never defer it").
 
-**Work the guard reds in `luxarch --plan` order. Never ask which family or sweep is next.** The order is decided. An escalation covers ONE site: its family keeps going.
+**Your mandate is one objective unless the owner delegates a queue.** It ends delivered (through `/wrap-up`), blocked, or with a decision needed: report it, then stop. "Continue", "do it" and "yes" grant nothing new (the conduct standard, "Mandate and completion").
+
+**Under a queue mandate, work the guard reds in `luxarch --plan` order. Never ask which family or sweep is next.** The order is decided. An escalation covers ONE site: its family keeps going.
 
 **Check one rule or one file with a targeted run, never a filtered full scan.** `luxarch --rule <id>` runs only the matching rules (exact or substring, repeatable). `luxarch --path <file>` (repeatable: name every file you touched in one run) runs only the per-file rules, on those files alone, in seconds, and says how many whole-tree rules it left out; `--rule <id> --path <file>` shows one rule's sites in that file. The whole repo's per-rule counts are in `.luxarch-status.json` (`make status`). A full scan piped into `grep`, `head` or `tail` is denied by the emitted `targeted-guard-run` hook.
 
 **An owner hold is exactly as wide as the owner said.** "Hold off on X" excludes X and nothing else. It is not permission to pause, ask, or check in about anything outside X. Skip the held family, say so in one line, and keep burning down the rest.
 
-**End every turn that worked guard reds with `reds: N (was M)`**, plus the held families by name. A turn that ends on a question while N > 0, outside an ask-class, is the failure this block exists to stop.
+**Under a queue mandate, end every turn that worked guard reds with `reds: N (was M)`**, plus the held families by name. A queue turn that ends on a question while N > 0, outside an ask-class, is the failure this block exists to stop.
 
 When you do ask: **one decision per message**, the evidence that makes it answerable, your recommendation stated as one, and a question answerable in one word. **A recommendation that ends in a menu is not a recommendation** — if you rejected the alternatives, re-offering them asks the owner to redo your analysis.
 
@@ -63,7 +65,8 @@ make test-e2e        # hardware-free end-to-end: fake Sense -> collector -> Infl
 make demo-up         # self-contained demo: fake Sense + bundled InfluxDB + Grafana (localhost:13302)
 make dev-up          # dev-tyle stack on the dev host (DEV_HOST): real Sense account + bundled InfluxDB + Grafana
 
-make check           # THE gate: guard-version-check + honest (fatal), then every CHECK_LEGS leg: lint mypy test arch audit gitleaks
+make check           # THE gate: guard-version-check + honest (fatal), then every CHECK_LEGS leg at once: lint mypy test arch audit gitleaks
+make land-gate       # the quick gate for landing an issue: only the legs and tests the change can reach
 make plan            # THE worklist: reds + sweep TRIAGE + inert AUDIT (start here, not `check`)
 make guard-version-check  # FATAL: fails if any guard pin is behind :latest (first step of check)
 make guard-upgrade   # bump every guard pin to latest + print what newly bites
@@ -72,7 +75,7 @@ make lint            # ruff via luxlint (mount-only, canonical config)
 make mypy            # mypy via luxlint (mount-only; fleet typed deps baked — no in-repo tail)
 make format          # THE canonical fixer (luxlint --format) — never a bare ruff/mdformat
 make arch            # architecture conformance via the pinned luxarch container (.luxarch.toml)
-make test            # THE suite (luxarch test block): test image + a real per-run InfluxDB, branch coverage ratchet
+make test            # THE suite (luxarch test block): test image + a real per-run InfluxDB, pytest-xdist workers, branch coverage ratchet
 make status          # regenerate the committed .lux*-status.json (commit them)
 make onboard-check   # proves all three guards are wired + honest (NOT that they are green)
 make poetry-lock     # regenerate poetry.lock (poetry-in-docker; no host poetry needed)

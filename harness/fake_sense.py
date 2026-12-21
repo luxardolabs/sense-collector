@@ -34,6 +34,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import struct
@@ -43,6 +44,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BufferedIOBase
 from typing import Any, TypedDict
 from urllib.parse import parse_qs, urlparse
+
+from harness.logging_config import configure_logging
+
+logger = logging.getLogger(__name__)
 
 PORT = int(os.getenv("SENSE_FAKE_PORT", "8080"))
 MONITOR_ID = int(os.getenv("SENSE_FAKE_MONITOR_ID", "12345"))
@@ -434,10 +439,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    # Never released, so it has no version of its own.
+    configure_logging(service="sense-collector-fake", version="local")
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    print(
-        f"fake-sense: listening on :{PORT} (monitor {MONITOR_ID}, {len(DEVICES)} devices)",
-        flush=True,
+    logger.info(
+        "fake-sense: listening on :%s (monitor %s, %s devices)",
+        PORT,
+        MONITOR_ID,
+        len(DEVICES),
     )
     with contextlib.suppress(KeyboardInterrupt):
         server.serve_forever()

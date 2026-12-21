@@ -82,6 +82,8 @@ certifi = ">=2026.10.19"
 pytest = "^9.1.1"
 pytest-asyncio = "^1.4.0"
 pytest-mock = "^3.14.0"
+# `make test` splits the suite over workers (luxarch test block).
+pytest-xdist = "^3.9.0"
 # Measures the real suite for `make test`'s coverage floor: the luxarch test block runs
 # coverage.py directly (`coverage run --branch`), then luxlint --coverage-ratchet judges it.
 coverage = "^7.10.0"

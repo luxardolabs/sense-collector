@@ -152,7 +152,7 @@ class WebSocketHandler:
                 return
 
             # blocking-io: aiofiles.open is the async file API (thread-pool backed),
-            # not pathlib.Path.open — the write is already off the event loop.
+            # not pathlib.Path.open — the write is already off the event loop. (added 2026-09-05)
             async with aiofiles.open(safe_path, "a", opener=private_file) as f:
                 await f.write(json.dumps(data) + "\n")
         except (OSError, TypeError, ValueError) as e:
@@ -233,7 +233,7 @@ class WebSocketHandler:
                                 )
                         # swallowed-exceptions: awaits an arbitrary child task; the
                         # supervisor's job is to log the child's failure and let
-                        # the reconnect loop decide, not to die with it.
+                        # the reconnect loop decide, not to die with it. (added 2026-09-05)
                         except Exception as e:
                             api_logger.error("Task error: %s", e)
 
@@ -251,7 +251,7 @@ class WebSocketHandler:
 
             # swallowed-exceptions: reconnect supervisor's last-resort net.
             # This loop IS the collector's availability; escaping here ends the
-            # process. CancelledError is re-raised above, so shutdown still works.
+            # process. CancelledError is re-raised above, so shutdown still works. (added 2026-09-05)
             except Exception as e:
                 api_logger.error("Unexpected error in WebSocket handler: %s", e)
 
@@ -268,7 +268,7 @@ class WebSocketHandler:
                     await asyncio.gather(*cleanup_tasks, return_exceptions=True)
                 if self.ws is not None:
                     # swallowed-exceptions: best-effort close of a connection we are already
-                    # abandoning — it is frequently half-dead, which is why we are here.
+                    # abandoning — it is frequently half-dead, which is why we are here. (added 2026-09-05)
                     with contextlib.suppress(OSError, WebSocketException):
                         await self.ws.close()
                     self.ws = None
@@ -336,7 +336,7 @@ class WebSocketHandler:
         # having a moment than a bad credential, and the callback is opaque to this module
         # (it may raise anything). Letting it escape here would kill the collector on the
         # FIRST transient blip and make the failure limit above meaningless — the limit is
-        # what turns a PERSISTENT failure into an exit. Count it, back off, try again.
+        # what turns a PERSISTENT failure into an exit. Count it, back off, try again. (added 2026-09-15)
         except Exception as e:
             api_logger.error(
                 "Re-authentication failed (attempt %s of %s before giving up): %s",

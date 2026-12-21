@@ -50,7 +50,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Sense uses standard IANA zone names, so (unlike python-kasa's TP-Link devices)
 # tzdata-legacy is NOT needed here.
 # `apt-get upgrade` pulls the Debian security fixes published since the base tag was cut —
-# the OS layer (openssl, perl-base, pcre2, gzip, …) is what a lockfile cannot see.
+# the OS layer (openssl, perl-base, pcre2, gzip, …) is what a lockfile cannot see. The image block
+# passes today's date, so the build cache serves this layer for a day at most.
+ARG OS_UPGRADE_DATE
 RUN apt-get update && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends tzdata \
     && rm -rf /var/lib/apt/lists/*
@@ -78,6 +80,10 @@ RUN chmod -R a+rX,go-w /app/app
 # The one directory the collector writes: exports and the heartbeat, ./output relative to
 # WORKDIR when nothing is bind-mounted there.
 RUN mkdir -p /app/output && chown appuser:appuser /app/output
+
+# Bytecode for the installed packages and the app: Poetry installs without it and appuser cannot
+# write __pycache__, so every process (each 30s healthcheck too) would recompile its imports.
+RUN python -m compileall -q -j 0 "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" || true; python -m compileall -q -j 0 /app
 
 USER appuser
 

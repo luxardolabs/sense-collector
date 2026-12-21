@@ -2,9 +2,14 @@
 collector depends on it: a WebSocket close is answered, and payloads keep Sense's shape."""
 
 import asyncio
+import json
+import os
+import subprocess
+import sys
 import threading
 import time
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 from websockets.asyncio.client import connect
@@ -42,3 +47,21 @@ def test_device_detection_lists_devices_as_sense_does():
     for status in ("found", "in_progress"):
         assert isinstance(detection[status], list)
         assert all(isinstance(d, dict) for d in detection[status])
+
+
+def test_the_fake_starts_as_its_image_does_and_logs_json():
+    """The image runs `python3 -m harness.fake_sense` (harness/Dockerfile)."""
+    repo = Path(__file__).resolve().parents[1]
+    with subprocess.Popen(
+        [sys.executable, "-m", "harness.fake_sense"],
+        cwd=repo,
+        env={**os.environ, "SENSE_FAKE_PORT": "0", "LOG_FORMAT": "json"},
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as fake:
+        try:
+            line = json.loads(fake.stdout.readline())
+        finally:
+            fake.kill()
+    assert line["service"] == "sense-collector-fake"
+    assert line["message"].startswith("fake-sense: listening on :")

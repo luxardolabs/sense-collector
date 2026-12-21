@@ -1,4 +1,4 @@
-# luxarch:logging-contract asset v4 - DO NOT edit this marker line; it is how repo.emitted_assets_current knows your copy is current. Re-emit with `luxarch --emit logging-contract`.
+# luxarch:logging-contract asset v5 - DO NOT edit this marker line; it is how repo.emitted_assets_current knows your copy is current. Re-emit with `luxarch --emit logging-contract`.
 """The contract of the logging module's trace-id source, asked of your copy of the module.
 
 Save as `tests/test_logging_contract.py` and set the one EDIT THIS line. `configure_logging(trace_ids=)`
@@ -26,6 +26,13 @@ smoke test misses, each against a change to the module that would otherwise go u
 - an entry of a validation error's `errors()` is written without its `input`, wherever it is passed,
   and an entry whose message is the validator's own (`value_error`, `assertion_error`, a custom type)
   as its `type` and `loc` only;
+- a database driver's error (asyncpg, psycopg, psycopg2, PyMySQL), and SQLAlchemy's wrapper of one
+  or of any other driver's, is withheld the same way: its traceback keeps the type, the SQLSTATE and
+  the constraint name, and none of the values its message quotes;
+- so is every other error SQLAlchemy defines (`PendingRollbackError` repeats the failed flush's
+  error), and any error whose message carries `[parameters: ...]` or a PostgreSQL `DETAIL:` line
+  (`Key (...)=(...)`, `Failing row contains (...)`), whatever its class (an application's own error
+  built from a driver's);
 - an argument, field, object or exception that holds no validation error is written as passed;
 - a value that raises when it is read is written as its type, and the line is still written.
 
@@ -46,6 +53,7 @@ import json
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager
+from types import SimpleNamespace
 from typing import Annotated, Any, Protocol, runtime_checkable
 
 import pytest
@@ -902,6 +910,144 @@ def test_a_validation_error_from_another_package_is_written_as_its_type(
         rig.log.exception("signup failed")
     for line in rig.lines():
         assert _QUOTED not in line
+
+
+# Where each driver's unique-violation class lives, and where it keeps the SQLSTATE and the
+# constraint name: the module knows a driver error by its package.
+_DRIVER_ERRORS: dict[str, tuple[str, str, str | None, str | None]] = {
+    "asyncpg": ("asyncpg.exceptions", "UniqueViolationError", "sqlstate", "own"),
+    "psycopg": ("psycopg.errors", "UniqueViolation", "sqlstate", "diag"),
+    "psycopg2": ("psycopg2.errors", "UniqueViolation", "pgcode", "diag"),
+    "pymysql": ("pymysql.err", "IntegrityError", None, None),
+    "another driver, under SQLAlchemy": ("sqlite3", "IntegrityError", None, None),
+}
+
+
+def _driver_error(where: str) -> Exception:
+    """A driver's unique violation, made as that driver makes one: its message quotes the key the
+    caller sent (PostgreSQL's DETAIL line; SQLite's quotes none, so only SQLAlchemy's wrapper of it
+    quotes the parameters), and a PostgreSQL driver's carries the SQLSTATE and the
+    constraint name where that driver keeps them."""
+    module, name, state, constraint = _DRIVER_ERRORS[where]
+    attrs: dict[str, object] = {"__module__": module}
+    if state:
+        attrs[state] = "23505"
+    said = (
+        "UNIQUE constraint failed: t.t"  # SQLite's names the column, never the value
+        if module == "sqlite3"
+        else 'duplicate key value violates unique constraint "uq_contract"\n'
+        f"DETAIL:  Key (t)=({_QUOTED}) already exists."
+    )
+    err: Exception = type(name, (Exception,), attrs)(said)
+    if constraint == "own":
+        vars(err)["constraint_name"] = "uq_contract"
+    elif constraint == "diag":
+        vars(err)["diag"] = SimpleNamespace(constraint_name="uq_contract")
+    return err
+
+
+def _wrapped(orig: Exception) -> Exception:
+    """SQLAlchemy's `IntegrityError` over `orig`, as SQLAlchemy builds one: its message repeats the
+    driver's and the statement's parameters, and `orig` is the driver's error."""
+    statement = type("StatementError", (Exception,), {"__module__": "sqlalchemy.exc"})
+    dbapi = type("DBAPIError", (statement,), {"__module__": "sqlalchemy.exc"})
+    integrity = type("IntegrityError", (dbapi,), {"__module__": "sqlalchemy.exc"})
+    err: Exception = integrity(
+        f"({type(orig).__module__}.{type(orig).__name__}) {orig}\n"
+        f"[SQL: INSERT INTO t VALUES ($1)]\n[parameters: ('{_QUOTED}',)]"
+    )
+    vars(err)["orig"] = orig
+    return err
+
+
+@pytest.mark.parametrize("where", list(_DRIVER_ERRORS))
+@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
+def test_a_database_driver_error_is_written_without_the_values_it_quotes(
+    rig: _Rig, where: str, text: bool
+) -> None:
+    rig.configure(None, text=text)
+    orig = _driver_error(where)
+    try:
+        try:
+            raise orig
+        except Exception as caught:
+            raise _wrapped(caught) from caught
+    except Exception:
+        rig.log.exception("insert failed")
+    rig.log.warning("refused: %s", orig, extra={"error": _wrapped(orig)})
+    lines = rig.lines()
+    assert len(lines) == 2
+    for line in lines:
+        assert _QUOTED not in line
+    assert "IntegrityError" in lines[0]
+    if _DRIVER_ERRORS[where][2]:
+        assert "SQLSTATE 23505" in lines[0] and "constraint uq_contract" in lines[0]
+
+
+def _pending_rollback() -> Exception:
+    """SQLAlchemy's `PendingRollbackError`, raised at the next use of a session whose flush failed:
+    not a statement's wrapper (it derives from `InvalidRequestError`), and raised with no cause, its
+    message repeating the failed flush's driver error. Under `hide_parameters=True` the statement's
+    parameters are hidden, and the driver's own text still quotes the value."""
+    base = type("SQLAlchemyError", (Exception,), {"__module__": "sqlalchemy.exc"})
+    invalid = type("InvalidRequestError", (base,), {"__module__": "sqlalchemy.exc"})
+    pending = type("PendingRollbackError", (invalid,), {"__module__": "sqlalchemy.exc"})
+    err: Exception = pending(
+        "This Session's transaction has been rolled back due to a previous exception during flush."
+        " Original exception was: (psycopg.errors.InvalidTextRepresentation) invalid input syntax"
+        f' for type uuid: "{_QUOTED}"\n[SQL: SELECT 1 WHERE id = %(id)s]\n'
+        "[SQL parameters hidden due to hide_parameters=True]"
+    )
+    return err
+
+
+@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
+def test_every_sqlalchemy_error_is_written_without_the_values_it_quotes(
+    rig: _Rig, text: bool
+) -> None:
+    rig.configure(None, text=text)
+    try:
+        raise _pending_rollback()
+    except Exception:
+        rig.log.exception("the session was used after a failed flush")
+    rig.log.warning("refused: %s", _pending_rollback())
+    lines = rig.lines()
+    assert len(lines) == 2
+    for line in lines:
+        assert _QUOTED not in line
+    assert "PendingRollbackError" in lines[0]
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        f"[parameters: ('{_QUOTED}',)]",
+        f"DETAIL:  Key (email)=({_QUOTED}) already exists.",
+        'new row for relation "users" violates check constraint "ck_age"\n'
+        f"DETAIL:  Failing row contains (7, {_QUOTED}, -1).",
+    ],
+    ids=["parameters", "detail", "failing-row"],
+)
+@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
+def test_an_error_whose_message_carries_a_drivers_quote_is_withheld(
+    rig: _Rig, quote: str, text: bool
+) -> None:
+    """An application's own error, built from a driver's (`raise SignupFailed(str(err))`), is of no
+    driver's class: what its message carries is the driver's quote, so it is withheld by that. Every
+    DETAIL line the PostgreSQL server sends may quote row values (a check constraint's `Failing row
+    contains (...)` as well as a key's), so any message carrying one is withheld."""
+    rig.configure(None, text=text)
+    own = type("SignupFailed", (Exception,), {"__module__": "app.errors"})
+    try:
+        raise own(f"signup failed: {quote}")
+    except Exception:
+        rig.log.exception("signup failed")
+    rig.log.warning("refused: %s", own(quote))
+    lines = rig.lines()
+    assert len(lines) == 2
+    for line in lines:
+        assert _QUOTED not in line
+    assert "SignupFailed" in lines[0]
 
 
 class _Unreadable(Mapping[str, object]):
