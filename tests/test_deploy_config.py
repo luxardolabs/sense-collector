@@ -379,10 +379,10 @@ def test_the_prod_bb_targets_drive_the_prod_bb_stack() -> None:
 
 def _logging_of(compose: str, body: str) -> str | None:
     """The `logging:` a compose block ends up with: its own, else that of the anchor it merges."""
-    own = re.search(r"^ +logging:(.*)$", body, re.M)
+    own = re.search(r"^ +logging:([^#\n]*)", body, re.M)
     if own:
         return own[1].strip()
-    merged = re.search(r"^ +<<: \*([\w-]+)$", body, re.M)
+    merged = re.search(r"^ +<<: \[?\*([\w-]+)", body, re.M)
     if not merged:
         return None
     anchor = compose.split(f": &{merged[1]}\n")[1].split("\nx-")[0]
@@ -398,7 +398,7 @@ def test_every_service_caps_its_log_files() -> None:
     assert 'max-file: "5"' in cap
     section = compose.split("\nservices:\n")[1]
     section = re.split(r"^\w", section, maxsplit=1, flags=re.M)[0]
-    services = re.split(r"^  (\w+):\n", section, flags=re.M)[1:]
+    services = re.split(r"^  ([\w.-]+):[ \t]*(?:#.*)?\n", section, flags=re.M)[1:]
     names, bodies = services[::2], services[1::2]
     assert {"sense_prod_tyle_collector", "sense_fake"} <= set(names)
     for name, body in zip(names, bodies, strict=True):
@@ -426,8 +426,12 @@ def test_the_image_ships_compiled_and_freshly_patched() -> None:
 def test_every_build_of_the_runtime_image_refreshes_its_os_packages() -> None:
     """Without the date the apt layer comes from the cache, so the e2e and demo images would
     run OS packages older than the ones a release ships."""
-    makefile = (REPO / "Makefile").read_text()
-    builds = re.findall(r"^\tdocker build .*--target production .*$", makefile, re.M)
+    makefile = (REPO / "Makefile").read_text().replace("\\\n", " ")
+    builds = re.findall(
+        r"^\t[@-]*docker (?:buildx )?build\b.*--target[ =]production\b.*$",
+        makefile,
+        re.M,
+    )
     assert len(builds) >= 2, builds
     for build in builds:
         assert "--build-arg OS_UPGRADE_DATE=$(OS_UPGRADE_DATE)" in build, build

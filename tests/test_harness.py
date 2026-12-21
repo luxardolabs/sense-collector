@@ -52,22 +52,27 @@ def test_device_detection_lists_devices_as_sense_does():
 
 
 def test_the_fake_starts_as_its_image_does_and_logs_json(tmp_path):
-    """Laid out and started from harness/Dockerfile itself, so a module it does not copy, or a
-    start that does not match the layout, fails here."""
+    """Laid out and started from harness/Dockerfile itself, on the standard library alone, so a
+    module it does not copy, a dependency its image lacks or a start that does not match the
+    layout fails here."""
     source = Path(__file__).resolve().parents[1] / "harness"
     dockerfile = (source / "Dockerfile").read_text()
-    copied = re.search(r"^COPY (.+) /app/harness/$", dockerfile, re.M)
+    for copy in re.findall(r"^COPY (.+)$", dockerfile, re.M):
+        *names, target = [w for w in copy.split() if not w.startswith("--")]
+        assert target.startswith("/") and target.endswith("/"), copy
+        (tmp_path / target[1:]).mkdir(parents=True, exist_ok=True)
+        for name in names:
+            shutil.copy(source / name, tmp_path / target[1:])
+    workdir = tmp_path / re.findall(r"^WORKDIR /(\S+)$", dockerfile, re.M)[-1]
+    workdir.mkdir(parents=True, exist_ok=True)
     start = re.search(r"^CMD (\[.+\])$", dockerfile, re.M)
-    assert copied and start, dockerfile
-    layout = tmp_path / "harness"
-    layout.mkdir()
-    for name in copied[1].split():
-        shutil.copy(source / name, layout / name)
+    assert start, dockerfile
     _, *arguments = json.loads(start[1])
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     with subprocess.Popen(
-        [sys.executable, *arguments],
-        cwd=tmp_path,
-        env={**os.environ, "SENSE_FAKE_PORT": "0", "LOG_FORMAT": "json"},
+        [sys.executable, "-S", *arguments],
+        cwd=workdir,
+        env={**env, "SENSE_FAKE_PORT": "0", "LOG_FORMAT": "json"},
         stdout=subprocess.PIPE,
         text=True,
     ) as fake:
