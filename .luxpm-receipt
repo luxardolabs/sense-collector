@@ -1,7 +1,7 @@
 format: luxpm-sync-receipt/1
 project: SENSECOLLE
 repository_url: https://github.com/luxardolabs/sense-collector
-issued_at: 2026-12-21T02:41:41+00:00
+issued_at: 2026-12-21T09:51:28+00:00
 last_activity_at: 2026-12-21T02:41:39+00:00
 stale_days: 14
 open: 4
@@ -9,6 +9,6 @@ open_stale: 3
 closed_without_summary: 0
 open_escalations: 1
 open_untriaged: 0
-last_known_commit: c0f2e96a765302d8f99d36b50bb552f465952493
+last_known_commit: f7db33b99aa487c23cd09f0b88c4839075e75311
 key_id: cbb673eafd0c3932
-signature: DGmTHic9eiI26iCJJFV3bDSwz33cv7Iox+g/3hO8hf8D2xhF5OrWr4iSB14v5fOajyEQrPzUnaHymBwlxvWbBw==
+signature: e77vt1JSdfaaK6E3UGZaPCI4LWXmVXvRfbZgv0fQRyamq2Xl90uVmZz0aIk9+RKrP6HjGhC5gcuj3SIW3c07Cw==
