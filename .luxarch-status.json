@@ -788,15 +788,15 @@
       },
       {
         "rule": "repo.exceptions_reviewed",
-        "status": "FAIL",
+        "status": "PASS",
         "since": "0.380.0",
-        "violations": 13,
+        "violations": 0,
         "crashed": false,
         "deferred": false,
         "inert": false,
         "inert_reason": "",
         "unjudged": [],
-        "fix": "Run `luxarch --review-exceptions` (one block: every overdue row with its evidence) and, for rows with no date, `luxarch --stamp-exceptions` (a patch with each row's real age from git). For each overdue one: re-check it against the code at HEAD; if the code is now the form, drop the row; if not, rewrite its evidence to what is true now, cite the commit you checked (its sha), and set `reviewed = <today>`. A deferral's reason names its tracker issue. A review or a dropped row is the owner's prompt; a stamp is not. See --playbook exceptions-review.",
+        "fix": "",
         "example": ""
       },
       {
@@ -1321,20 +1321,20 @@
       }
     ],
     "summary": {
-      "PASS": 72,
-      "FAIL": 2,
+      "PASS": 73,
+      "FAIL": 1,
       "XFAIL": 0,
       "XPASS": 0,
       "INERT": 14
     }
   },
   "summary": {
-    "PASS": 82,
-    "FAIL": 2,
+    "PASS": 83,
+    "FAIL": 1,
     "XFAIL": 0,
     "XPASS": 0,
     "INERT": 16
   },
-  "commit": "45ed7fa770866948531bd7e6ccb264793f65e023",
-  "generated_at": "2026-12-21T02:13:19Z"
+  "commit": "61b1471ec93a378bbd380a6d6d5aaed0589dbf9a",
+  "generated_at": "2026-12-21T02:41:59Z"
 }
