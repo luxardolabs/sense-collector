@@ -59,10 +59,11 @@ def test_the_fake_starts_as_its_image_does_and_logs_json(tmp_path):
     dockerfile = (source / "Dockerfile").read_text()
     for copy in re.findall(r"^COPY (.+)$", dockerfile, re.M):
         *names, target = [w for w in copy.split() if not w.startswith("--")]
-        assert target.startswith("/") and target.endswith("/"), copy
-        (tmp_path / target[1:]).mkdir(parents=True, exist_ok=True)
+        assert target.startswith("/"), copy
         for name in names:
-            shutil.copy(source / name, tmp_path / target[1:])
+            placed = tmp_path / target[1:] / (name if target.endswith("/") else "")
+            placed.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(source / name, placed)
     workdir = tmp_path / re.findall(r"^WORKDIR /(\S+)$", dockerfile, re.M)[-1]
     workdir.mkdir(parents=True, exist_ok=True)
     start = re.search(r"^CMD (\[.+\])$", dockerfile, re.M)

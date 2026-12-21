@@ -419,6 +419,7 @@ def test_the_image_ships_compiled_and_freshly_patched() -> None:
     assert step("ARG OS_UPGRADE_DATE") < step("RUN apt-get update && apt-get upgrade")
     compiled = step("RUN python -m compileall")
     assert step("COPY app /app/app") < compiled < step("USER appuser")
+    assert step("COPY --from=builder /usr/local/lib/") < compiled
     assert 'sysconfig.get_paths()["purelib"]' in steps[compiled]
     assert steps[compiled].endswith("python -m compileall -q -j 0 /app")
 
