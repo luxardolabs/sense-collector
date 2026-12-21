@@ -1,12 +1,12 @@
 {
   "guard": "luxaudit",
-  "guard_version": "0.21.0",
+  "guard_version": "0.23.0",
   "repo": "/repo",
-  "packages": 37,
+  "packages": 39,
   "source": "poetry.lock",
   "summary": {
-    "PASS": 37,
-    "FAIL": 0,
+    "PASS": 39,
+    "FAIL": 11,
     "XFAIL": 0
   },
   "vulnerable": [],
@@ -23,7 +23,118 @@
     "inert_reason": "",
     "error": "",
     "not_released": [],
-    "vulnerable": [],
+    "vulnerable": [
+      {
+        "package": "libc-bin",
+        "installed": "2.41-12+deb13u4",
+        "vuln_id": "CVE-2026-136270",
+        "severity": "HIGH",
+        "layer": "os",
+        "path": "",
+        "image": "luxardolabs/sense-collector:2026.11.1",
+        "fix": "2.41-12+deb13u6"
+      },
+      {
+        "package": "libc6",
+        "installed": "2.41-12+deb13u4",
+        "vuln_id": "CVE-2026-136270",
+        "severity": "HIGH",
+        "layer": "os",
+        "path": "",
+        "image": "luxardolabs/sense-collector:2026.11.1",
+        "fix": "2.41-12+deb13u6"
+      },
+      {
+        "package": "libssl3t64",
+        "installed": "3.5.7-1~deb13u3",
+        "vuln_id": "CVE-2026-107494",
+        "severity": "HIGH",
+        "layer": "os",
+        "path": "",
+        "image": "luxardolabs/sense-collector:2026.11.1",
+        "fix": "3.5.10-1~deb13u1"
+      },
+      {
+        "package": "libssl3t64",
+        "installed": "3.5.7-1~deb13u3",
+        "vuln_id": "CVE-2026-124709",
+        "severity": "HIGH",
+        "layer": "os",
+        "path": "",
+        "image": "luxardolabs/sense-collector:2026.11.1",
+        "fix": "3.5.10-1~deb13u1"
+      },
+      {
+        "package": "libzstd1",
+        "installed": "1.5.7+dfsg-1",
+        "vuln_id": "CVE-2026-124851",
+        "severity": "HIGH",
+        "layer": "os",
+        "path": "",
+        "image": "luxardolabs/sense-collector:2026.11.1",
+        "fix": "1.5.7+dfsg-1+deb13u1"
+      },
+      {
+        "package": "login.defs",
+        "installed": "1:4.17.4-2",
+        "vuln_id": "CVE-2026-150246",
+        "severity": "HIGH",
+        "layer": "os",
+        "path": "",
+        "image": "luxardolabs/sense-collector:2026.11.1",
+        "fix": "1:4.17.5-0+deb13u1"
+      },
+      {
+        "package": "openssl",
+        "installed": "3.5.7-1~deb13u3",
+        "vuln_id": "CVE-2026-107494",
+        "severity": "HIGH",
+        "layer": "os",
+        "path": "",
+        "image": "luxardolabs/sense-collector:2026.11.1",
+        "fix": "3.5.10-1~deb13u1"
+      },
+      {
+        "package": "openssl",
+        "installed": "3.5.7-1~deb13u3",
+        "vuln_id": "CVE-2026-124709",
+        "severity": "HIGH",
+        "layer": "os",
+        "path": "",
+        "image": "luxardolabs/sense-collector:2026.11.1",
+        "fix": "3.5.10-1~deb13u1"
+      },
+      {
+        "package": "openssl-provider-legacy",
+        "installed": "3.5.7-1~deb13u3",
+        "vuln_id": "CVE-2026-107494",
+        "severity": "HIGH",
+        "layer": "os",
+        "path": "",
+        "image": "luxardolabs/sense-collector:2026.11.1",
+        "fix": "3.5.10-1~deb13u1"
+      },
+      {
+        "package": "openssl-provider-legacy",
+        "installed": "3.5.7-1~deb13u3",
+        "vuln_id": "CVE-2026-124709",
+        "severity": "HIGH",
+        "layer": "os",
+        "path": "",
+        "image": "luxardolabs/sense-collector:2026.11.1",
+        "fix": "3.5.10-1~deb13u1"
+      },
+      {
+        "package": "passwd",
+        "installed": "1:4.17.4-2",
+        "vuln_id": "CVE-2026-150246",
+        "severity": "HIGH",
+        "layer": "os",
+        "path": "",
+        "image": "luxardolabs/sense-collector:2026.11.1",
+        "fix": "1:4.17.5-0+deb13u1"
+      }
+    ],
     "deferred": []
   },
   "ignore_rows": {
@@ -31,6 +142,6 @@
     "expired": [],
     "unjudged": []
   },
-  "commit": "7295fcc3ee52369324f4b7558763918e92f42dc9",
-  "generated_at": "2026-11-20T23:09:14Z"
+  "commit": "45ed7fa770866948531bd7e6ccb264793f65e023",
+  "generated_at": "2026-12-21T02:13:19Z"
 }
