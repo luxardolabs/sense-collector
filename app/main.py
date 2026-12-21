@@ -305,7 +305,8 @@ async def main() -> None:
         await run_collector_tasks(collector, shutdown_event)
 
     # swallowed-exceptions: top-level fatal handler — it logs the full
-    # traceback and exits non-zero, which IS handling; the container restarts. (added 2026-09-05)
+    # traceback and exits non-zero, which IS handling; the container restarts.
+    # Still true at b15ee4503c (added 2026-09-05, reviewed 2026-12-20)
     except Exception as e:
         logger.error("Fatal error in main: %s", e, exc_info=True)
         sys.exit(1)
@@ -318,7 +319,8 @@ async def main() -> None:
                 await collector.close()
                 logger.info("Collector session closed")
             # swallowed-exceptions: teardown must not abort the rest of
-            # cleanup; InfluxDB still needs closing after this. (added 2026-09-05)
+            # cleanup; InfluxDB still needs closing after this.
+            # Still true at b15ee4503c (added 2026-09-05, reviewed 2026-12-20)
             except Exception as e:
                 logger.error("Error closing collector session: %s", e)
 
@@ -326,7 +328,8 @@ async def main() -> None:
             try:
                 await influxdb_storage.close()
             # swallowed-exceptions: last step of teardown on the way out of the process;
-            # there is nothing left to protect and the exit path must not raise. (added 2026-09-05)
+            # there is nothing left to protect and the exit path must not raise.
+            # Still true at b15ee4503c (added 2026-09-05, reviewed 2026-12-20)
             except Exception as e:
                 logger.error("Error shutting down InfluxDB storage: %s", e)
 

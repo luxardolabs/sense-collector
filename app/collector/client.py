@@ -539,7 +539,8 @@ class SenseCollector:
         # swallowed-exceptions: outermost per-message net. Every handler it
         # dispatches to already logs-and-continues, so what reaches here is a
         # dispatch-level surprise; letting it escape would kill the WS reader and
-        # spin the reconnect loop on a payload the server will keep resending. (added 2026-09-05)
+        # spin the reconnect loop on a payload the server will keep resending.
+        # Still true at b15ee4503c (added 2026-09-05, reviewed 2026-12-20)
         except Exception as e:
             api_logger.error("Error processing WebSocket data: %s", e)
 
@@ -721,7 +722,8 @@ class SenseCollector:
                 return
 
             # blocking-io: aiofiles.open is the async file API (thread-pool backed),
-            # not pathlib.Path.open — the write is already off the event loop. (added 2026-09-05)
+            # not pathlib.Path.open — the write is already off the event loop.
+            # Still true at b15ee4503c (added 2026-09-05, reviewed 2026-12-20)
             async with aiofiles.open(safe_path, "w", opener=private_file) as f:
                 await f.write(json.dumps(devices, indent=2))
 
@@ -767,7 +769,8 @@ class SenseCollector:
                 return
 
             # blocking-io: aiofiles.open is the async file API (thread-pool backed),
-            # not pathlib.Path.open — the write is already off the event loop. (added 2026-09-05)
+            # not pathlib.Path.open — the write is already off the event loop.
+            # Still true at b15ee4503c (added 2026-09-05, reviewed 2026-12-20)
             async with aiofiles.open(safe_path, "w", opener=private_file) as f:
                 await f.write(json.dumps(data, indent=2))
 
