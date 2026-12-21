@@ -8,6 +8,7 @@ The format is defined in [`app/release_notes/writing-guide.md`](app/release_note
 
 ## Versions
 
+- [2026.12.0](app/release_notes/2026.12.0.md) — 2026-12-21 — security update; container logs capped at 50 MB; drop-in upgrade
 - [2026.11.1](app/release_notes/2026.11.1.md) — 2026-11-15 — security update; development dashboards reached by name with a required password
 - [2026.11.0](app/release_notes/2026.11.0.md) — 2026-11-05 — two-factor sign-in, restart instead of going quiet, security update; prod hosts that set OUTPUT_DIR switch to OUTPUT_DIR_TYLE / OUTPUT_DIR_BB
 - [2026.10.3](app/release_notes/2026.10.3.md) — 2026-10-25 — security and reliability update; set TAG= and your own InfluxDB token before upgrading
