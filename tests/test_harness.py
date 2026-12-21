@@ -4,6 +4,8 @@ collector depends on it: a WebSocket close is answered, and payloads keep Sense'
 import asyncio
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -49,12 +51,22 @@ def test_device_detection_lists_devices_as_sense_does():
         assert all(isinstance(d, dict) for d in detection[status])
 
 
-def test_the_fake_starts_as_its_image_does_and_logs_json():
-    """The image runs `python3 -m harness.fake_sense` (harness/Dockerfile)."""
-    repo = Path(__file__).resolve().parents[1]
+def test_the_fake_starts_as_its_image_does_and_logs_json(tmp_path):
+    """Laid out and started from harness/Dockerfile itself, so a module it does not copy, or a
+    start that does not match the layout, fails here."""
+    source = Path(__file__).resolve().parents[1] / "harness"
+    dockerfile = (source / "Dockerfile").read_text()
+    copied = re.search(r"^COPY (.+) /app/harness/$", dockerfile, re.M)
+    start = re.search(r"^CMD (\[.+\])$", dockerfile, re.M)
+    assert copied and start, dockerfile
+    layout = tmp_path / "harness"
+    layout.mkdir()
+    for name in copied[1].split():
+        shutil.copy(source / name, layout / name)
+    _, *arguments = json.loads(start[1])
     with subprocess.Popen(
-        [sys.executable, "-m", "harness.fake_sense"],
-        cwd=repo,
+        [sys.executable, *arguments],
+        cwd=tmp_path,
         env={**os.environ, "SENSE_FAKE_PORT": "0", "LOG_FORMAT": "json"},
         stdout=subprocess.PIPE,
         text=True,

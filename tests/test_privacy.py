@@ -169,6 +169,24 @@ def test_remote_text_in_a_logged_exception_cannot_forge_a_record_or_leak_a_token
         assert len(out.splitlines()) == 1
 
 
+@pytest.mark.parametrize("control", ["\x9b", "\x7f", "\x1b", "\r"])
+@pytest.mark.parametrize("fmt", ["json", "text"])
+def test_a_control_character_in_a_logged_traceback_is_escaped(
+    capsys, monkeypatch, fmt, control
+):
+    """Sense's login redirect, quoted by httpx's error, reaches the fatal-error traceback."""
+    monkeypatch.setenv("LOG_FORMAT", fmt)
+    setup_logging()
+    try:
+        raise ValueError(f"Redirect location: 'Fridge{control}2J'")
+    except ValueError:
+        logging.getLogger("general").exception("Fatal error in main")
+
+    out = capsys.readouterr().out
+    assert "Fridge" in out
+    assert control not in out
+
+
 @pytest.mark.parametrize(
     "text",
     [

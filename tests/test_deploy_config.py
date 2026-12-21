@@ -377,29 +377,57 @@ def test_the_prod_bb_targets_drive_the_prod_bb_stack() -> None:
         assert f"$(PROD_BB_DC) {verb}" in recipe[1], (target, recipe[1])
 
 
-def test_every_stack_caps_its_log_files() -> None:
+def _logging_of(compose: str, body: str) -> str | None:
+    """The `logging:` a compose block ends up with: its own, else that of the anchor it merges."""
+    own = re.search(r"^ +logging:(.*)$", body, re.M)
+    if own:
+        return own[1].strip()
+    merged = re.search(r"^ +<<: \*([\w-]+)$", body, re.M)
+    if not merged:
+        return None
+    anchor = compose.split(f": &{merged[1]}\n")[1].split("\nx-")[0]
+    return _logging_of(compose, anchor.split("\nservices:\n")[0])
+
+
+def test_every_service_caps_its_log_files() -> None:
     """docker's default driver never rotates: an outage that logs on every retry would fill
     the node's disk."""
     compose = (REPO / "compose.yml").read_text()
     cap = compose.split("x-logging: &logging\n")[1].split("\n\n")[0]
     assert 'max-size: "10m"' in cap
     assert 'max-file: "5"' in cap
-    for anchor in (
-        "x-collector: &collector",
-        "x-influx: &influx",
-        "x-grafana: &grafana",
-    ):
-        assert "logging: *logging" in compose.split(anchor)[1].split("\nx-")[0], anchor
-    assert "logging: *logging" in _service(compose, "sense_fake")
+    section = compose.split("\nservices:\n")[1]
+    section = re.split(r"^\w", section, maxsplit=1, flags=re.M)[0]
+    services = re.split(r"^  (\w+):\n", section, flags=re.M)[1:]
+    names, bodies = services[::2], services[1::2]
+    assert {"sense_prod_tyle_collector", "sense_fake"} <= set(names)
+    for name, body in zip(names, bodies, strict=True):
+        assert _logging_of(compose, body) == "*logging", name
 
 
 def test_the_image_ships_compiled_and_freshly_patched() -> None:
     """appuser cannot write __pycache__, and a cached apt layer never gets a security fix."""
     dockerfile = (REPO / "Dockerfile").read_text()
     production = dockerfile.split(" AS production")[1].split("\nFROM ")[0]
-    assert production.index("ARG OS_UPGRADE_DATE") < production.index(
-        "RUN apt-get update && apt-get upgrade"
-    )
-    compiled = production.index("python -m compileall -q -j 0 /app")
-    assert production.index("COPY app /app/app") < compiled
-    assert compiled < production.index("USER appuser")
+    steps = [ln for ln in production.splitlines() if ln and not ln.startswith("#")]
+
+    def step(start: str) -> int:
+        found = [i for i, ln in enumerate(steps) if ln.startswith(start)]
+        assert len(found) == 1, (start, found)
+        return found[0]
+
+    assert step("ARG OS_UPGRADE_DATE") < step("RUN apt-get update && apt-get upgrade")
+    compiled = step("RUN python -m compileall")
+    assert step("COPY app /app/app") < compiled < step("USER appuser")
+    assert 'sysconfig.get_paths()["purelib"]' in steps[compiled]
+    assert steps[compiled].endswith("python -m compileall -q -j 0 /app")
+
+
+def test_every_build_of_the_runtime_image_refreshes_its_os_packages() -> None:
+    """Without the date the apt layer comes from the cache, so the e2e and demo images would
+    run OS packages older than the ones a release ships."""
+    makefile = (REPO / "Makefile").read_text()
+    builds = re.findall(r"^\tdocker build .*--target production .*$", makefile, re.M)
+    assert len(builds) >= 2, builds
+    for build in builds:
+        assert "--build-arg OS_UPGRADE_DATE=$(OS_UPGRADE_DATE)" in build, build

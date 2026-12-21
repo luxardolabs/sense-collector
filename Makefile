@@ -285,7 +285,7 @@ harness-build: ## Build the fake-Sense emulator image used by the demo + e2e pro
 	docker build $(NO_CACHE_FLAG) -t $(HARNESS_IMAGE) ./harness
 
 build-local: ## Build the runtime image from CURRENT source as a local tag (no push, no registry)
-	docker build $(NO_CACHE_FLAG) --target production -f Dockerfile $(BUILD_ARGS) -t $(LOCAL_IMAGE) .
+	docker build $(NO_CACHE_FLAG) --target production -f Dockerfile $(BUILD_ARGS) --build-arg OS_UPGRADE_DATE=$(OS_UPGRADE_DATE) -t $(LOCAL_IMAGE) .
 
 # ── Publishing: the emitted image block (repo.image_block_wired) ─────────────────────────────────
 # Its settings live ABOVE it: REGISTRY (Makefile.local), IMAGE_NAME, PLATFORMS (multi-arch: the
@@ -4202,7 +4202,7 @@ test-affected: ## The tests the change can reach (the land gate's test leg): mak
 # This checkout's own local tag (build core), so two worktrees never run each other's e2e image.
 E2E_IMAGE := sense-collector-e2e:$(TEST_TAG)
 test-e2e: harness-build ## Hardware-free end-to-end test: fake Sense endpoint -> collector -> InfluxDB
-	docker build $(NO_CACHE_FLAG) --target production -f Dockerfile $(BUILD_ARGS) $(TEST_BUILD_LABELS) -t $(E2E_IMAGE) .
+	docker build $(NO_CACHE_FLAG) --target production -f Dockerfile $(BUILD_ARGS) --build-arg OS_UPGRADE_DATE=$(OS_UPGRADE_DATE) $(TEST_BUILD_LABELS) -t $(E2E_IMAGE) .
 	SENSE_IMAGE=$(E2E_IMAGE) ./scripts/e2e-test.sh
 
 arch: ## Architecture conformance via luxarch (pinned; reads .luxarch.toml)

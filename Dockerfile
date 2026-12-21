@@ -50,8 +50,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Sense uses standard IANA zone names, so (unlike python-kasa's TP-Link devices)
 # tzdata-legacy is NOT needed here.
 # `apt-get upgrade` pulls the Debian security fixes published since the base tag was cut —
-# the OS layer (openssl, perl-base, pcre2, gzip, …) is what a lockfile cannot see. The image block
-# passes today's date, so the build cache serves this layer for a day at most.
+# the OS layer (openssl, perl-base, pcre2, gzip, …) is what a lockfile cannot see. Every build in
+# the Makefile passes today's date, so the build cache serves this layer for a day at most.
 ARG OS_UPGRADE_DATE
 RUN apt-get update && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends tzdata \
