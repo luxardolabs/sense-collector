@@ -123,8 +123,8 @@ def test_each_dev_grafana_starts_through_the_password_guard() -> None:
     compose = (REPO / "compose.yml").read_text()
     for stack in ("sense_dev_tyle_grafana", "sense_dev_bb_grafana"):
         service = _service(compose, stack)
-        # sh exits 0, silently, when its script is a directory: the shape docker gives a
-        # missing bind source. Grafana must then fail loudly instead of restarting in silence.
+        # sh exits 0, silently, when its script is a directory, and an empty one at the bind
+        # source mounts. Grafana must then fail loudly instead of restarting in silence.
         assert (
             'entrypoint: ["/bin/sh", "-c", "test -f /ops/dev-entrypoint.sh' in service
         ), stack
@@ -396,16 +396,42 @@ def test_the_local_prod_tyle_targets_drive_the_local_stack() -> None:
         assert f"$(PROD_TYLE_DC) {verb}" in recipe[1], (target, recipe[1])
 
 
-def test_prod_tyle_reads_the_env_file_each_way_of_starting_it_provides() -> None:
-    """`make prod-deploy` installs the env file on the node as `.env`; `make prod-up` runs
-    beside `.env.prod-tyle`. A service naming a file that is not there never starts."""
+def _prod_tyle_env_file(command: str) -> str:
+    """The file sense_prod_tyle_collector's env_file names when `command` starts it."""
     service = _service((REPO / "compose.yml").read_text(), "sense_prod_tyle_collector")
-    assert "env_file:\n      - ${PROD_TYLE_ENV_FILE:-.env}\n" in service
+    named = re.search(r"env_file:\n      - \$\{(\w+):-([^}]*)\}\n", service)
+    assert named, service
+    given = re.search(rf"(?:^|\s){named[1]}=(\S+)", command)
+    return given[1] if given else named[2]
+
+
+def test_every_local_start_of_prod_tyle_reads_env_prod_tyle() -> None:
+    """The docs' compose command and the make targets both hand compose .env.prod-tyle; a
+    container reading another file would run under another account's credentials."""
     makefile = (REPO / "Makefile").read_text()
-    local = re.search(r"^PROD_TYLE_DC\s*:?=\s*(.*)$", makefile, re.M)
-    assert local
-    assert local[1].startswith("PROD_TYLE_ENV_FILE=.env.prod-tyle ")
-    assert "--env-file .env.prod-tyle" in local[1]
+    starts = re.findall(r"^PROD_TYLE_DC\s*:?=\s*(.*)$", makefile, re.M)
+    assert len(starts) == 1, starts
+    # The make targets name the file themselves: a remote node's env file sets `.env`.
+    assert "PROD_TYLE_ENV_FILE=.env.prod-tyle" in starts[0]
+    for doc in ("README.md", "docs/GETTING-STARTED.md"):
+        lines = [
+            line
+            for line in (REPO / doc).read_text().splitlines()
+            if "--profile prod-tyle" in line and " up -d" in line
+        ]
+        assert lines, doc
+        starts += lines
+    for command in starts:
+        assert "--env-file .env.prod-tyle" in command
+        assert _prod_tyle_env_file(command) == ".env.prod-tyle", command
+
+
+def test_the_env_template_names_the_file_a_remote_node_holds() -> None:
+    """`make prod-deploy` installs the env file as `.env`, the only one on the node."""
+    template = (REPO / ".env.example").read_text()
+    line = re.search(r"^# (PROD_TYLE_ENV_FILE=\S+)$", template, re.M)
+    assert line
+    assert _prod_tyle_env_file(line[1]) == ".env"
 
 
 def test_a_remote_deploy_is_proved_by_the_container_it_starts() -> None:

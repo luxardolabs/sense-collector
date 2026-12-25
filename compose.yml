@@ -116,8 +116,8 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-}
     # Served by name on the dev host's edge: refuses a guessable admin password and sets it on
     # every start (ops/grafana/dev-entrypoint.sh). In the container, not as a required compose
-    # variable: compose interpolates every service, and the e2e and test stacks set none. A
-    # missing bind source arrives as a directory, which sh would run as a silent exit 0.
+    # variable: compose interpolates every service, and the e2e and test stacks set none. An
+    # empty directory standing at the bind source would mount, and sh would run it as a silent exit 0.
     entrypoint: ["/bin/sh", "-c", "test -f /ops/dev-entrypoint.sh || { echo 'REFUSING: /ops/dev-entrypoint.sh is not mounted: run the dev stack from a checkout the dev host has at the same path' >&2; exit 1; }; exec /bin/sh /ops/dev-entrypoint.sh"]
     profiles: [dev-tyle]
     container_name: sense_dev_tyle_grafana
@@ -213,10 +213,10 @@ services:
     <<: *prod-collector
     profiles: [prod-tyle]
     container_name: sense_prod_tyle_collector
-    # `make prod-deploy` installs the env file on the node as .env; `make prod-up` names
-    # .env.prod-tyle, the file beside this one.
+    # A remote node holds the env file as .env (`make prod-deploy` installs it so): that file
+    # carries PROD_TYLE_ENV_FILE=.env. Without the line the deploy refuses before it sends anything.
     env_file:
-      - ${PROD_TYLE_ENV_FILE:-.env}
+      - ${PROD_TYLE_ENV_FILE:-.env.prod-tyle}
     volumes:
       # Each stack's own variable: this folder holds its heartbeat, never shared.
       - ${OUTPUT_DIR_TYLE:-/mnt/docker/sense-collector/output}:/app/output

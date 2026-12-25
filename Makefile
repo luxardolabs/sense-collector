@@ -2828,6 +2828,7 @@ prod-bb-ps: ## prod-bb container status
 # gitignored Makefile.local. The collector serves no HTTP, so its container proves the deploy
 # ([dev_host] front = "none" in .luxarch.toml). PROD_IMAGE is the public copy, the REGISTRY that
 # .env.example sets; a node that pulls the private registry sets it in Makefile.local.
+# .env.prod-tyle carries PROD_TYLE_ENV_FILE=.env, the name it has on the node.
 # An OUTPUT_DIR_TYLE under PROD_DIR is created on the node owned by appuser (uid 1000).
 PROD_DIR ?= /opt/sense-collector
 PROD_ENV_FILE := .env.prod-tyle
