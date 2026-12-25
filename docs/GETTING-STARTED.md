@@ -50,7 +50,7 @@ Everything else is optional and has sensible defaults — see [CONFIGURATION.md]
 With Docker Compose (recommended — one `compose.yml`; pick the profile for your stack and its `.env.<stack>`):
 
 ```bash
-docker compose --profile prod-tyle --env-file .env.prod-tyle up -d
+PROD_TYLE_ENV_FILE=.env.prod-tyle docker compose --profile prod-tyle --env-file .env.prod-tyle up -d
 ```
 
 Or with `docker run`:

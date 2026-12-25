@@ -411,8 +411,6 @@ def test_every_local_start_of_prod_tyle_reads_env_prod_tyle() -> None:
     makefile = (REPO / "Makefile").read_text()
     starts = re.findall(r"^PROD_TYLE_DC\s*:?=\s*(.*)$", makefile, re.M)
     assert len(starts) == 1, starts
-    # The make targets name the file themselves: a remote node's env file sets `.env`.
-    assert "PROD_TYLE_ENV_FILE=.env.prod-tyle" in starts[0]
     for doc in ("README.md", "docs/GETTING-STARTED.md"):
         lines = [
             line
@@ -422,6 +420,9 @@ def test_every_local_start_of_prod_tyle_reads_env_prod_tyle() -> None:
         assert lines, doc
         starts += lines
     for command in starts:
+        # Named in the command, which wins over the env file: one that also serves a remote node
+        # sets PROD_TYLE_ENV_FILE=.env.
+        assert command.startswith("PROD_TYLE_ENV_FILE=.env.prod-tyle "), command
         assert "--env-file .env.prod-tyle" in command
         assert _prod_tyle_env_file(command) == ".env.prod-tyle", command
 

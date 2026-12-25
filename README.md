@@ -16,7 +16,7 @@
 
 ```bash
 cp .env.example .env.prod-tyle     # then edit: TAG=<version>, Sense credentials, InfluxDB connection
-docker compose --profile prod-tyle --env-file .env.prod-tyle up -d
+PROD_TYLE_ENV_FILE=.env.prod-tyle docker compose --profile prod-tyle --env-file .env.prod-tyle up -d
 docker compose --profile prod-tyle ps   # HEALTH shows healthy once data is flowing
 ```
 
