@@ -81,9 +81,10 @@ RUN chmod -R a+rX,go-w /app/app
 # WORKDIR when nothing is bind-mounted there.
 RUN mkdir -p /app/output && chown appuser:appuser /app/output
 
-# Bytecode for the installed packages and the app: Poetry installs without it and appuser cannot
-# write __pycache__, so every process (each 30s healthcheck too) would recompile its imports.
-RUN python -m compileall -q -j 0 "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" || true; python -m compileall -q -j 0 /app
+# Bytecode for the standard library, the installed packages and the app: the python image and Poetry
+# ship none and appuser cannot write __pycache__, so every process (each 30s healthcheck too) would
+# recompile its imports.
+RUN python -m compileall -q -j 0 $(python -c 'import sysconfig; p = sysconfig.get_paths(); print(p["stdlib"], p["purelib"])') || true; python -m compileall -q -j 0 /app
 
 USER appuser
 

@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-<!-- luxarch:claude-pointer asset v18 - DO NOT edit this marker line; it is how repo.claude_pointer_present knows your copy is current. Re-emit with `luxarch --emit claude-pointer`. -->
+<!-- luxarch:claude-pointer asset v19 - DO NOT edit this marker line; it is how repo.claude_pointer_present knows your copy is current. Re-emit with `luxarch --emit claude-pointer`. -->
 
 ## How to work here (fleet conduct — read the standard, not just this block)
 
@@ -22,7 +22,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Do it** — aligning code to a ratified standard or a guard red; anything you have evidence for that is reversible in one commit. The standard already decided; say what you did.
 - **Work what you find.** A finding you can fix is fixed in that change, with its test; the only other routes are `/escalate` for another repo's guard or emitted asset and, when it is the owner's call, its own issue filed at once `on_hold` with `waiting_on: "owner: <the question?>"`; never filed `todo` for later, `dropped`, a stated limit, a self-parked `on_hold` or left in chat (the conduct standard, "Work what you find; never defer it").
 
-**Your mandate is one objective unless the owner delegates a queue.** It ends delivered (through `/wrap-up`), blocked, or with a decision needed: report it, then stop. "Continue", "do it" and "yes" grant nothing new (the conduct standard, "Mandate and completion").
+**Your mandate is one objective unless the owner, or this repo's orchestrator session for them, delegates a queue.** It ends delivered (through `/wrap-up`), blocked, or with a decision needed: report it, then stop. "Continue", "do it" and "yes" grant nothing new (the conduct standard, "Mandate and completion").
 
 **Under a queue mandate, work the guard reds in `luxarch --plan` order. Never ask which family or sweep is next.** The order is decided. An escalation covers ONE site: its family keeps going.
 
@@ -138,6 +138,7 @@ Sense cloud API/WebSocket -> app/collector (client + websocket) -> app/storage/i
 | demo      | `demo`                   | fake (emulator) | bundled, auto-provisioned | `make demo-up`    |
 | test      | `e2e`                    | fake            | ephemeral, no Grafana     | `make test-e2e`   |
 
+- `make prod-up` runs prod-tyle on this host, from `.env.prod-tyle` (`prod-tyle-logs`, `prod-tyle-ps`). `make prod-deploy` (the emitted block) runs a released version on a remote node: set `PROD_NODE` in `Makefile.local`; it sends `.env.prod-tyle` there as `.env`, and the container named in `PROD_CONTAINERS` proves the release, since the collector serves no HTTP. `prod-sync`, `prod-ps`, `prod-logs` and `prod-health` read that node.
 - Bundled `influxdb:2.7` + Grafana are dev/demo/test only. InfluxQL dashboards need a DBRP mapping (`ops/influxdb/init-dbrp.sh`); Grafana is provisioned via `grafana/provisioning/` (datasource pinned uid `uDxwFcOGz`; dashboards from `grafana/shared-local/`, using the `${data_source}` picker var).
 - **Emulator**: `harness/fake_sense.py` — pure-stdlib Sense cloud fake (HTTP auth + REST + hand-rolled RFC 6455 WebSocket). Point the collector at it with `SENSE_COLLECTOR_API_BASE_URL` / `SENSE_COLLECTOR_WS_BASE_URL`. See `harness/README.md`.
 

@@ -1,5 +1,5 @@
-# luxarch:logging-contract asset v5 - DO NOT edit this marker line; it is how repo.emitted_assets_current knows your copy is current. Re-emit with `luxarch --emit logging-contract`.
-"""The contract of the logging module's trace-id source, asked of your copy of the module.
+# luxarch:logging-contract asset v6 - DO NOT edit this marker line; it is how repo.emitted_assets_current knows your copy is current. Re-emit with `luxarch --emit logging-contract`.
+"""The logging module's contract, asked of your copy of the module.
 
 Save as `tests/test_logging_contract.py` and set the one EDIT THIS line. `configure_logging(trace_ids=)`
 takes a source (the tracing module's `current_trace_ids`) and every record made while a span is current
@@ -34,7 +34,17 @@ smoke test misses, each against a change to the module that would otherwise go u
   (`Key (...)=(...)`, `Failing row contains (...)`), whatever its class (an application's own error
   built from a driver's);
 - an argument, field, object or exception that holds no validation error is written as passed;
-- a value that raises when it is read is written as its type, and the line is still written.
+- a value that raises when it is read is written as its type, and the line is still written;
+- a redactor (`configure_logging(redact=)`) sees every field, one that is not plain text as the text the
+  line writes for it, and a line it fails on is written without its content, never as passed; a record
+  that cannot be written is reported on stderr by logger and error type only, and a stderr that is gone
+  never raises out of the log call;
+- `extra=` may use any name; `environment`, a stack and what JSON cannot hold are written;
+- `LOG_LEVEL`, `levels=` and `LOG_MODULE_LEVELS` set the levels, a malformed one is skipped, and an
+  access log the server turned off stays off.
+
+These tests run every line and branch of the module, so your suite needs none of its own for it and its
+coverage floor holds on them alone.
 
 The validation cases raise pydantic's own errors where the repo has pydantic. Without it, they raise a
 stand-in that carries pydantic_core's class name and package and gives pydantic's `errors()` entries,
@@ -51,6 +61,7 @@ import dataclasses
 import importlib
 import json
 import logging
+import sys
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager
 from types import SimpleNamespace
@@ -89,9 +100,13 @@ class _Rig:
         self.formatter: logging.Formatter | None = None
         self.formatted: list[str] = []
 
-    def configure(self, source: Callable[[], Any] | None, text: bool = False) -> None:
+    def configure(
+        self, source: Callable[[], Any] | None, text: bool = False, **options: Any
+    ) -> None:
         self.monkeypatch.setenv("LOG_FORMAT", "text" if text else "json")
-        self.module.configure_logging(service="contract", version="1", trace_ids=source)
+        self.module.configure_logging(
+            service="contract", version="1", trace_ids=source, **options
+        )
         self.formatter = logging.getLogger().handlers[0].formatter
         assert self.formatter is not None
 
@@ -1082,3 +1097,313 @@ def test_functions_classes_and_numbers_beside_a_validation_error_are_written_as_
     message = json.loads(rig.lines()[0])["message"]
     assert _QUOTED not in message
     assert "[<built-in function len>, <class 'int'>, 2j, " in message
+
+
+class _Unprintable:
+    """A value whose `str()` and `repr()` both raise."""
+
+    def __str__(self) -> str:
+        raise LookupError("no text")
+
+    __repr__ = __str__
+
+
+class _ManySlots:
+    """Slots as a class writes them: a private one, one never set, and the two that hold no value."""
+
+    __slots__ = ("__dict__", "__held", "__weakref__", "unset")
+
+    def __init__(self, held: object) -> None:
+        self.__held = held
+
+    def __repr__(self) -> str:
+        return f"_ManySlots({self.__held})"
+
+
+def test_a_validation_error_in_a_private_slot_is_withheld(rig: _Rig) -> None:
+    rig.configure(None)
+    rig.log.warning("state: %s", _ManySlots(_validation_error()))
+    rig.log.warning("state: %s", _ManySlots("kept"))
+    held, plain = (line["message"] for line in rig.json_lines())
+    assert _QUOTED not in held
+    assert plain == "state: _ManySlots(kept)"
+
+
+@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
+def test_an_error_that_cannot_be_read_is_withheld_and_its_line_is_written(
+    rig: _Rig, text: bool
+) -> None:
+    """One whose `str()` raises, and a driver's whose diagnostics raise (a closed connection's)."""
+
+    def closed(self: object) -> object:
+        raise LookupError("connection closed")
+
+    unreadable = type("Unreadable", (Exception,), {"__str__": closed})
+    driver = type(
+        "UniqueViolation",
+        (Exception,),
+        {"__module__": "psycopg.errors", "diag": property(closed), "sqlstate": "23505"},
+    )
+    rig.configure(None, text=text)
+    for error in (unreadable(_QUOTED), driver(_QUOTED)):
+        try:
+            raise error
+        except Exception:
+            rig.log.exception("failed")
+    first, second = rig.lines()
+    assert _QUOTED not in first and "Unreadable (message withheld" in first
+    assert _QUOTED not in second and "UniqueViolation (SQLSTATE 23505)" in second
+
+
+def test_a_record_made_elsewhere_with_no_arguments_is_written(rig: _Rig) -> None:
+    rig.configure(None)
+    made = logging.makeLogRecord({"msg": ["a", 1], "args": None})
+    rig.probe.records.append(made)
+    assert rig.json_lines()[0]["message"] == "['a', 1]"
+
+
+@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
+def test_a_stack_is_written(rig: _Rig, text: bool) -> None:
+    rig.configure(None, text=text)
+    rig.log.warning("here", stack_info=True)
+    assert "test_a_stack_is_written" in rig.lines()[0].partition("Stack (")[2]
+
+
+def test_exc_info_outside_an_except_block_costs_nothing(rig: _Rig) -> None:
+    rig.configure(None)
+    empty = {"msg": "nothing raised", "exc_info": (None, None, None)}
+    rig.probe.records.append(logging.makeLogRecord(empty))
+    (line,) = rig.json_lines()
+    assert line["message"] == "nothing raised" and "exception_type" not in line
+
+
+def test_the_environment_is_on_every_line(rig: _Rig) -> None:
+    rig.configure(None, environment="staging")
+    rig.log.warning("where")
+    assert rig.json_lines()[0]["environment"] == "staging"
+
+
+def test_a_field_may_have_any_name(rig: _Rig) -> None:
+    """A name the record uses itself, and the name the module would keep it under."""
+    rig.configure(None)
+    rig.log.warning(
+        "fields",
+        extra={"name": "n", "extra_name": "m", "message": "k", "trace_id": "t"},
+    )
+    (line,) = rig.json_lines()
+    assert line["message"] == "fields" and line["trace_id"] == "t"
+    assert line["attributes"] == {"name": "n", "extra_name": "m", "message": "k"}
+
+
+def test_what_json_cannot_hold_costs_the_value_never_the_line(rig: _Rig) -> None:
+    rig.configure(None)
+    cycle: list[object] = []
+    cycle.append(cycle)
+    rig.log.warning(
+        "odd",
+        extra={"nan": float("nan"), "half": 0.5, "cycle": cycle, "bad": _Unprintable()},
+    )
+    rig.log.warning("odd context", extra={"trace_id": float("inf")})
+    odd, no_attributes = rig.json_lines()
+    assert odd["attributes"]["nan"] == "nan" and odd["attributes"]["half"] == 0.5
+    assert odd["attributes"]["cycle"] == "[[...]]"
+    assert "_Unprintable object at" in odd["attributes"]["bad"]
+    assert no_attributes["trace_id"] == "inf"
+
+
+# ── the redactor ──
+
+
+def _scrub(part: dict[str, Any]) -> dict[str, Any]:
+    """A repo's redactor: it masks the secret in any text it is shown."""
+    return {
+        k: v.replace(_QUOTED, "[scrubbed]") if isinstance(v, str) else v
+        for k, v in part.items()
+    }
+
+
+@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
+def test_a_redactor_sees_every_field_as_the_line_writes_it(
+    rig: _Rig, text: bool
+) -> None:
+    rig.configure(None, text=text, redact=_scrub)
+    rig.log.warning(
+        "token %s",
+        _QUOTED,
+        extra={
+            "in_list": [_QUOTED, 1],
+            "in_error": RuntimeError(_QUOTED),
+            "nan": float("nan"),
+            "count": 0.5,
+            "nothing": None,
+            "left_alone": [1, 2],
+            "unprintable": _Unprintable(),
+        },
+    )
+    (line,) = rig.lines()
+    assert _QUOTED not in line and line.count("[scrubbed]") == 3
+    assert "_Unprintable object at" in line
+    if not text:
+        fields = json.loads(line)["attributes"]
+        assert fields["in_list"] == '["[scrubbed]", 1]'
+        assert fields["in_error"] == "[scrubbed]"
+        assert fields["left_alone"] == [1, 2] and fields["count"] == 0.5
+
+
+@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
+def test_a_line_with_no_fields_goes_through_the_redactor(rig: _Rig, text: bool) -> None:
+    rig.configure(None, text=text, redact=_scrub)
+    rig.log.warning("token %s", _QUOTED)
+    (line,) = rig.lines()
+    assert "token [scrubbed]" in line and _QUOTED not in line
+
+
+@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
+def test_a_redactor_may_drop_and_add_a_field_it_is_shown_as_text(
+    rig: _Rig, text: bool
+) -> None:
+    def redact(part: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(part.get("ids"), str):
+            return {"ids_withheld": "yes"}
+        return part
+
+    rig.configure(None, text=text, redact=redact)
+    rig.log.warning("batch", extra={"ids": [_QUOTED]})
+    (line,) = rig.lines()
+    assert _QUOTED not in line and "ids_withheld" in line
+
+
+@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
+def test_a_field_the_redactor_fails_on_as_text_is_withheld_alone(
+    rig: _Rig, text: bool
+) -> None:
+    """A redactor that reads one field's structure raises when it is handed that field's text."""
+
+    def redact(part: dict[str, Any]) -> dict[str, Any]:
+        if "user" in part:
+            part["user"] = {**part["user"], "email": "[scrubbed]"}
+        return part
+
+    rig.configure(None, text=text, redact=redact)
+    rig.log.warning("signup", extra={"user": {"email": _QUOTED}, "ids": [7, 8]})
+    (line,) = rig.lines()
+    assert _QUOTED not in line and "signup" in line and "[7, 8]" in line
+    assert "[withheld: the redactor failed on this field as written: TypeError]" in line
+
+
+@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
+@pytest.mark.parametrize("fails_on", ["message", "field"])
+def test_a_line_the_redactor_fails_on_is_written_without_its_content(
+    rig: _Rig, fails_on: str, text: bool
+) -> None:
+    def redact(part: dict[str, Any]) -> Any:
+        if fails_on in part and fails_on == "message":
+            raise ValueError(_QUOTED)
+        return None if fails_on in part else part
+
+    rig.configure(None, text=text, redact=redact)
+    rig.log.warning("token %s", _QUOTED, extra={"field": _QUOTED})
+    (line,) = rig.lines()
+    assert _QUOTED not in line
+    assert "[REDACTED: the redactor failed on this line]" in line
+    why = "ValueError" if fails_on == "message" else "returned NoneType, not a mapping"
+    assert why in line
+
+
+# ── a record that cannot be written ──
+
+
+def _unwritable(rig: _Rig) -> None:
+    """A message whose arguments do not fit it, handed to the module's own handler."""
+    record = logging.makeLogRecord(
+        {"name": "contract.unwritable", "msg": "%d", "args": (_QUOTED,)}
+    )
+    logging.getLogger().handlers[0].handle(record)
+
+
+def test_a_record_that_cannot_be_written_is_reported_without_its_content(
+    rig: _Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.configure(None, redact=_scrub)
+    _unwritable(rig)
+    report = capsys.readouterr().err
+    assert "contract.unwritable: TypeError" in report and _QUOTED not in report
+
+
+def test_with_no_redactor_the_report_is_the_standard_librarys(
+    rig: _Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.configure(None)
+    _unwritable(rig)
+    assert "--- Logging error ---" in capsys.readouterr().err
+
+
+class _Stderr:
+    """A stderr whose every write raises."""
+
+    def __init__(self, error: type[Exception]) -> None:
+        self.error = error
+
+    def write(self, _text: str) -> int:
+        raise self.error
+
+
+def test_a_stderr_that_is_gone_never_raises_out_of_the_log_call(rig: _Rig) -> None:
+    rig.configure(None, redact=_scrub)
+    for gone in (_Stderr(BrokenPipeError), None):
+        rig.monkeypatch.setattr(sys, "stderr", gone)
+        _unwritable(rig)
+
+
+def test_a_recursion_error_is_never_swallowed(rig: _Rig) -> None:
+    rig.configure(None, redact=_scrub)
+    rig.monkeypatch.setattr(sys, "stderr", _Stderr(RecursionError))
+    with pytest.raises(RecursionError):
+        _unwritable(rig)
+
+
+# ── levels, and the server's own loggers ──
+
+
+@pytest.mark.parametrize(
+    ("level", "expected"),
+    [("debug", 10), (" 35 ", 35), (40, 40), ("no such level", 20), (None, 30)],
+)
+def test_the_root_level_is_a_name_or_a_number_else_the_environments(
+    rig: _Rig, level: str | int | None, expected: int
+) -> None:
+    rig.monkeypatch.setenv("LOG_LEVEL", "warning")
+    rig.configure(None, level=level)
+    assert logging.getLogger().level == expected
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ('{"luxarch.logging_contract.one": "ERROR"}', 40),
+        ('{"luxarch.logging_contract.one": true}', 10),
+        ('["luxarch.logging_contract.one"]', 10),
+        ("not json", 10),
+        ("", 10),
+    ],
+)
+def test_the_environments_module_levels_are_over_the_codes_and_a_malformed_one_is_skipped(
+    rig: _Rig, given: str, expected: int
+) -> None:
+    rig.monkeypatch.setenv("LOG_MODULE_LEVELS", given)
+    rig.configure(None, levels={"luxarch.logging_contract.one": "DEBUG"})
+    assert logging.getLogger("luxarch.logging_contract.one").level == expected
+
+
+@pytest.mark.parametrize("name", ["uvicorn.access", "gunicorn.access"])
+def test_an_access_log_goes_through_the_module_unless_the_server_turned_it_off(
+    rig: _Rig, name: str
+) -> None:
+    server = logging.getLogger(name)
+    rig.monkeypatch.setattr(server, "handlers", [rig.probe])
+    rig.monkeypatch.setattr(server, "propagate", False)
+    rig.configure(None)
+    assert server.handlers == [] and server.propagate is True
+    server.propagate = False  # no handler and no propagation: `--no-access-log`
+    rig.configure(None)
+    assert server.handlers == [] and server.propagate is False

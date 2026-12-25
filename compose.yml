@@ -101,7 +101,12 @@ services:
     volumes:
       - sense_dev_tyle_influxdb_data:/var/lib/influxdb2
       - sense_dev_tyle_influxdb_config:/etc/influxdb2
-      - ./ops/influxdb/init-dbrp.sh:/docker-entrypoint-initdb.d/init-dbrp.sh:ro
+      - type: bind
+        source: ./ops/influxdb/init-dbrp.sh
+        target: /docker-entrypoint-initdb.d/init-dbrp.sh
+        read_only: true
+        bind:
+          create_host_path: false
 
   sense_dev_tyle_grafana:
     <<: *grafana
@@ -117,7 +122,12 @@ services:
     profiles: [dev-tyle]
     container_name: sense_dev_tyle_grafana
     volumes:
-      - ./ops/grafana/dev-entrypoint.sh:/ops/dev-entrypoint.sh:ro
+      - type: bind
+        source: ./ops/grafana/dev-entrypoint.sh
+        target: /ops/dev-entrypoint.sh
+        read_only: true
+        bind:
+          create_host_path: false
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/shared-local:/var/lib/grafana/dashboards:ro
       - sense_dev_tyle_grafana_data:/var/lib/grafana
@@ -149,7 +159,12 @@ services:
     volumes:
       - sense_dev_bb_influxdb_data:/var/lib/influxdb2
       - sense_dev_bb_influxdb_config:/etc/influxdb2
-      - ./ops/influxdb/init-dbrp.sh:/docker-entrypoint-initdb.d/init-dbrp.sh:ro
+      - type: bind
+        source: ./ops/influxdb/init-dbrp.sh
+        target: /docker-entrypoint-initdb.d/init-dbrp.sh
+        read_only: true
+        bind:
+          create_host_path: false
 
   sense_dev_bb_grafana:
     <<: *grafana
@@ -162,7 +177,12 @@ services:
     profiles: [dev-bb]
     container_name: sense_dev_bb_grafana
     volumes:
-      - ./ops/grafana/dev-entrypoint.sh:/ops/dev-entrypoint.sh:ro
+      - type: bind
+        source: ./ops/grafana/dev-entrypoint.sh
+        target: /ops/dev-entrypoint.sh
+        read_only: true
+        bind:
+          create_host_path: false
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/shared-local:/var/lib/grafana/dashboards:ro
       - sense_dev_bb_grafana_data:/var/lib/grafana
@@ -193,8 +213,10 @@ services:
     <<: *prod-collector
     profiles: [prod-tyle]
     container_name: sense_prod_tyle_collector
+    # `make prod-deploy` installs the env file on the node as .env; `make prod-up` names
+    # .env.prod-tyle, the file beside this one.
     env_file:
-      - .env.prod-tyle
+      - ${PROD_TYLE_ENV_FILE:-.env}
     volumes:
       # Each stack's own variable: this folder holds its heartbeat, never shared.
       - ${OUTPUT_DIR_TYLE:-/mnt/docker/sense-collector/output}:/app/output
@@ -232,7 +254,12 @@ services:
     volumes:
       - sense_demo_influxdb_data:/var/lib/influxdb2
       - sense_demo_influxdb_config:/etc/influxdb2
-      - ./ops/influxdb/init-dbrp.sh:/docker-entrypoint-initdb.d/init-dbrp.sh:ro
+      - type: bind
+        source: ./ops/influxdb/init-dbrp.sh
+        target: /docker-entrypoint-initdb.d/init-dbrp.sh
+        read_only: true
+        bind:
+          create_host_path: false
 
   sense_demo_grafana:
     <<: *grafana
@@ -277,7 +304,12 @@ services:
     container_name: sense_e2e_influxdb
     oom_score_adj: 500
     volumes:
-      - ./ops/influxdb/init-dbrp.sh:/docker-entrypoint-initdb.d/init-dbrp.sh:ro
+      - type: bind
+        source: ./ops/influxdb/init-dbrp.sh
+        target: /docker-entrypoint-initdb.d/init-dbrp.sh
+        read_only: true
+        bind:
+          create_host_path: false
     tmpfs:
       - /var/lib/influxdb2
       - /etc/influxdb2

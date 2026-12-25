@@ -1,6 +1,6 @@
 {
   "guard": "luxarch",
-  "guard_version": "0.389.0",
+  "guard_version": "0.390.0",
   "repo": "/repo",
   "targets": [
     {
@@ -1034,6 +1034,32 @@
         "example": ""
       },
       {
+        "rule": "repo.compose_file_mounts_fail_closed",
+        "status": "PASS",
+        "since": "0.390.0",
+        "violations": 0,
+        "crashed": false,
+        "deferred": false,
+        "inert": false,
+        "inert_reason": "",
+        "unjudged": [],
+        "fix": "",
+        "example": ""
+      },
+      {
+        "rule": "repo.front_upstream_pinned",
+        "status": "INERT",
+        "since": "0.390.0",
+        "violations": 0,
+        "crashed": false,
+        "deferred": false,
+        "inert": true,
+        "inert_reason": "no compose service runs a proxy on a network other projects' containers join \u2014 nothing to check",
+        "unjudged": [],
+        "fix": "",
+        "example": ""
+      },
+      {
         "rule": "repo.compose_pg_healthcheck_tcp",
         "status": "INERT",
         "since": "0.358.0",
@@ -1125,6 +1151,19 @@
         "example": ""
       },
       {
+        "rule": "repo.test_suite_parallel",
+        "status": "PASS",
+        "since": "0.390.0",
+        "violations": 0,
+        "crashed": false,
+        "deferred": false,
+        "inert": false,
+        "inert_reason": "",
+        "unjudged": [],
+        "fix": "",
+        "example": ""
+      },
+      {
         "rule": "repo.image_block_wired",
         "status": "PASS",
         "since": "0.280.0",
@@ -1139,15 +1178,15 @@
       },
       {
         "rule": "repo.prod_deploy_wired",
-        "status": "FAIL",
+        "status": "PASS",
         "since": "0.378.0",
-        "violations": 8,
+        "violations": 0,
         "crashed": false,
         "deferred": false,
         "inert": false,
         "inert_reason": "",
         "unjudged": [],
-        "fix": "Paste `luxarch --emit prod-deploy` below the image block and delete the hand-written prod-sync / prod-deploy (and prod-ps / prod-logs / prod-health) targets; set PROD_JUMP / PROD_NODE / PROD_DIR in the gitignored Makefile.local and PROD_URL above the asset. Where the asset cannot serve this repo, escalate to the luxarch maintainer and leave this red lit. See --doc FLEET-BUILD-DEPLOY-STANDARD, \"Prod deploy\".",
+        "fix": "",
         "example": ""
       },
       {
@@ -1321,20 +1360,20 @@
       }
     ],
     "summary": {
-      "PASS": 73,
-      "FAIL": 1,
+      "PASS": 76,
+      "FAIL": 0,
       "XFAIL": 0,
       "XPASS": 0,
-      "INERT": 14
+      "INERT": 15
     }
   },
   "summary": {
-    "PASS": 83,
-    "FAIL": 1,
+    "PASS": 86,
+    "FAIL": 0,
     "XFAIL": 0,
     "XPASS": 0,
-    "INERT": 16
+    "INERT": 17
   },
-  "commit": "d260e7eebaacda3ad7b856d0040a2fcda793351e",
-  "generated_at": "2026-12-21T09:52:01Z"
+  "commit": "24443ddd138ea8ffe67b61bb66c19cce7644d3d5",
+  "generated_at": "2026-12-25T02:39:28Z"
 }

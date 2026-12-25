@@ -130,8 +130,12 @@ def test_each_dev_grafana_starts_through_the_password_guard() -> None:
         ), stack
         assert "exit 1; }; exec /bin/sh /ops/dev-entrypoint.sh" in service, stack
         assert (
-            "- ./ops/grafana/dev-entrypoint.sh:/ops/dev-entrypoint.sh:ro" in service
-        ), stack
+            "        source: ./ops/grafana/dev-entrypoint.sh\n"
+            "        target: /ops/dev-entrypoint.sh\n"
+            "        read_only: true\n"
+            "        bind:\n"
+            "          create_host_path: false\n"
+        ) in service, stack
         assert "GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-}" in service, stack
 
 
@@ -377,6 +381,47 @@ def test_the_prod_bb_targets_drive_the_prod_bb_stack() -> None:
         assert f"$(PROD_BB_DC) {verb}" in recipe[1], (target, recipe[1])
 
 
+def test_the_local_prod_tyle_targets_drive_the_local_stack() -> None:
+    """`prod-ps` and `prod-logs` read the remote node; the stack on this host has its own."""
+    makefile = (REPO / "Makefile").read_text()
+    for target, verb in (
+        ("prod-up", "up -d"),
+        ("prod-down", "down"),
+        ("prod-restart", "restart"),
+        ("prod-tyle-logs", "logs -f"),
+        ("prod-tyle-ps", "ps"),
+    ):
+        recipe = re.search(rf"^{target}:.*\n((?:\t.*\n)+)", makefile, re.M)
+        assert recipe, target
+        assert f"$(PROD_TYLE_DC) {verb}" in recipe[1], (target, recipe[1])
+
+
+def test_prod_tyle_reads_the_env_file_each_way_of_starting_it_provides() -> None:
+    """`make prod-deploy` installs the env file on the node as `.env`; `make prod-up` runs
+    beside `.env.prod-tyle`. A service naming a file that is not there never starts."""
+    service = _service((REPO / "compose.yml").read_text(), "sense_prod_tyle_collector")
+    assert "env_file:\n      - ${PROD_TYLE_ENV_FILE:-.env}\n" in service
+    makefile = (REPO / "Makefile").read_text()
+    local = re.search(r"^PROD_TYLE_DC\s*:?=\s*(.*)$", makefile, re.M)
+    assert local
+    assert local[1].startswith("PROD_TYLE_ENV_FILE=.env.prod-tyle ")
+    assert "--env-file .env.prod-tyle" in local[1]
+
+
+def test_a_remote_deploy_is_proved_by_the_container_it_starts() -> None:
+    """The collector serves no HTTP, so nothing but its container can prove the release: a
+    renamed container or profile would make every deploy refuse or prove nothing."""
+    settings = (REPO / "Makefile").read_text().split("\n# luxarch:prod-deploy asset")[0]
+    named = dict(re.findall(r"^(PROD_\w+)\s*[:?]?=\s*(.*?)\s*$", settings, re.M))
+    service = _service((REPO / "compose.yml").read_text(), named["PROD_CONTAINERS"])
+    assert f"container_name: {named['PROD_CONTAINERS']}\n" in service
+    assert f"profiles: [{named['PROD_PROFILES']}]\n" in service
+    assert named["PROD_ENV_FILE"] == ".env.prod-tyle"
+    assert re.search(
+        r'^\[dev_host\]\nfront = "none"$', (REPO / ".luxarch.toml").read_text(), re.M
+    )
+
+
 def _logging_of(compose: str, body: str) -> str | None:
     """The `logging:` a compose block ends up with: its own, else that of the anchor it merges."""
     own = re.search(r"^ +logging:([^#\n]*)", body, re.M)
@@ -420,7 +465,7 @@ def test_the_image_ships_compiled_and_freshly_patched() -> None:
     compiled = step("RUN python -m compileall")
     assert step("COPY app /app/app") < compiled < step("USER appuser")
     assert step("COPY --from=builder /usr/local/lib/") < compiled
-    assert 'sysconfig.get_paths()["purelib"]' in steps[compiled]
+    assert 'print(p["stdlib"], p["purelib"])' in steps[compiled]
     assert steps[compiled].endswith("python -m compileall -q -j 0 /app")
 
 
