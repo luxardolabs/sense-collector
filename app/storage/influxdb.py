@@ -31,6 +31,7 @@ WRITE_ERRORS = (*MALFORMED_PAYLOAD, OSError, InfluxDBError)
 
 # What says InfluxDB is not there, or not ready, whatever the write holds.
 NO_ANSWER = (OSError, TimeoutError, aiohttp.ClientError)
+NOT_WRITTEN = (InfluxDBError, *NO_ANSWER)
 # Answers below 500 that later writes can get past: a token, organization or bucket that is
 # still being restored, a slow server, a rate limit. The others refuse the data itself.
 _RETRY_STATUS = frozenset({401, 403, 404, 408, 429})
@@ -361,12 +362,15 @@ class InfluxDBStorage:
             else:
                 self.write_stats["failed"] += len(points)
             raise
-        except Exception as e:
+        except NOT_WRITTEN as e:
             if not can_hold or not _worth_retrying(e):
                 self._count_failed_write(e, len(points))
                 return False
             self._log_outage(e)
             self._hold(points)
+        except Exception as e:
+            self._count_failed_write(e, len(points))
+            return False
         return lost == 0
 
     @staticmethod
@@ -384,15 +388,13 @@ class InfluxDBStorage:
         self._log_failure(error)
 
     def _log_failure(self, error: Exception) -> None:
-        """Log why a write failed. A client error can quote a gateway's answer, and that the
-        request's Authorization header: the token is cut out, whatever its length."""
+        """Log why a write failed. A client error's own text is left out: it can quote a
+        gateway's answer, and that the request's Authorization header."""
         if isinstance(error, InfluxDBError):
             self._log_write_error(error)
         elif isinstance(error, NO_ANSWER):
             storage_logger.error(
-                "InfluxDB did not answer a write: %s: %s",
-                type(error).__name__,
-                self._without_token(str(error))[:_REASON_LOGGED],
+                "InfluxDB did not answer a write: %s", type(error).__name__
             )
         else:
             storage_logger.error("Error writing to InfluxDB: %s", error, exc_info=error)
@@ -443,7 +445,7 @@ class InfluxDBStorage:
                 except asyncio.CancelledError:
                     self.held.put_back()
                     raise
-                except Exception as e:
+                except NOT_WRITTEN as e:
                     if _worth_retrying(e):
                         self.held.put_back()
                         self._count_held()
@@ -460,6 +462,9 @@ class InfluxDBStorage:
                         self.held.settle()
                         self._count_failed_write(e, points)
                         one_by_one = max(0, one_by_one - 1)
+                except Exception as e:
+                    self.held.settle()
+                    self._count_failed_write(e, points)
                 else:
                     self.held.settle()
                     self.write_stats["successful"] += points
@@ -568,17 +573,11 @@ class InfluxDBStorage:
             return None
         if not isinstance(reason, str):
             return None
-        # cut last: a slice can part a token from its scheme, or a quote from its end
-        return _QUOTED_LINE.sub(r"\1a line", self._without_token(reason))[
-            :_REASON_LOGGED
-        ]
-
-    def _without_token(self, text: str) -> str:
-        """`text` without this collector's InfluxDB token or any other."""
         # HTTP strips the header's outer spaces, so an echo of the token has none
         if token := self.token.strip():
-            text = text.replace(token, "[REDACTED]")
-        return hide_tokens(text)
+            reason = reason.replace(token, "[REDACTED]")
+        # cut last: a slice can part a token from its scheme, or a quote from its end
+        return _QUOTED_LINE.sub(r"\1a line", hide_tokens(reason))[:_REASON_LOGGED]
 
     def _log_write_error(self, error: InfluxDBError) -> None:
         """Log an InfluxDB write failure with actionable guidance (auth/bucket)."""

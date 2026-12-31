@@ -556,7 +556,7 @@ class TestHandleDeviceStates:
     async def test_one_bad_state_does_not_stop_the_rest(self):
         """Per-device isolation: a malformed entry must not drop its siblings. One message
         is one write, because the WebSocket reader waits for each."""
-        storage = TestHeartbeat._real_storage()
+        storage = TestProcessWebSocketData._real_storage()
         await SenseCollector("u", "p", storage).handle_device_states(
             {
                 "states": [
