@@ -18,14 +18,14 @@ InfluxQL against a v2 bucket also requires a **DBRP mapping** (database/retentio
 
 > The bundled dev/demo stacks (`make dev-up` / `make demo-up`) provision this data source and the DBRP mapping automatically, signing in as a read-only v1 user `grafana` (password `GRAFANA_INFLUX_PASSWORD`) — this section is for wiring the collector into your own Grafana.
 
-The **Current Wattage** panel of the Device Overview needs the community plugin `digrich-bubblechart-panel` (2.0.1 works on Grafana 11 and 13). The bundled stacks install it; in your own Grafana, add it from Administration → Plugins.
+The **Current Wattage** panel of the Device Overview needs the community plugin `digrich-bubblechart-panel` (2.0.1 works on Grafana 11 and 13). The bundled stacks install it; in your own Grafana, add it from Administration → Plugins and data → Plugins.
 
 ### Upgrading a bundled stack
 
 The bundled stacks run the exact InfluxDB 2.x and Grafana versions named in `compose.yml`. InfluxDB migrates its metadata on its first start after an upgrade, stores its API tokens as hashes, and an earlier InfluxDB cannot open the result. Your token, history and passwords keep working.
 
 - **Demo**: it holds only fake readings. `make demo-clean && make demo-up` starts it fresh.
-- **Any stack whose history you keep**: stop it, copy its InfluxDB and Grafana volumes, then start the new version. The copies are the only way back. InfluxDB can no longer show a hashed token, so keep the value from your env file.
+- **Any stack whose history you keep**: stop it, copy its InfluxDB and Grafana volumes, then start the new version. Going back means restoring the copies. InfluxDB can no longer show a hashed token, so keep the value from your env file. The migration leaves the metadata from before it, unhashed token included, in the data volume as `influxd.bolt.pre-v<version>-upgrade.backup`: treat that file as a secret.
 
 ## Dashboards
 

@@ -142,10 +142,14 @@ def test_the_bundled_images_and_the_plugin_are_exact_versions() -> None:
         tags = re.findall(rf"^\s+image: {re.escape(image)}:(\S+)$", compose, re.M)
         assert len(tags) == 1, (image, tags)
         assert re.fullmatch(r"\d+\.\d+\.\d+", tags[0]), (image, tags)
-    grafana_env = compose.split("x-grafana: &grafana")[1].split("\nx-")[0]
-    assert 'GF_PLUGINS_PREINSTALL_DISABLED: "true"' in grafana_env
-    assert 'GF_INSTALL_PLUGINS_FORCE: "true"' in grafana_env
-    assert re.search(r"GF_INSTALL_PLUGINS: digrich-bubblechart-panel \d", grafana_env)
+    # every plugin setting in the file, so no service overrides the shared ones
+    settings = re.findall(r"^\s+(GF_\w*PLUGINS\w*): (.+)$", compose, re.M)
+    assert settings == [
+        ("GF_PLUGINS_PREINSTALL_DISABLED", '"true"'),
+        ("GF_PLUGINS_DISABLE_PLUGINS", "grafana-lokiexplore-app"),
+        ("GF_INSTALL_PLUGINS_FORCE", '"true"'),
+        ("GF_INSTALL_PLUGINS", "digrich-bubblechart-panel 2.0.1"),
+    ]
 
 
 DEV_GRAFANA_ENTRYPOINT = REPO / "ops" / "grafana" / "dev-entrypoint.sh"

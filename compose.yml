@@ -78,8 +78,10 @@ x-grafana: &grafana
     GF_USERS_ALLOW_SIGN_UP: "false"
     # Grafana runs what its pinned image holds and one plugin, the bubble chart of the Device
     # Overview, at an exact version. PREINSTALL_DISABLED stops it downloading a set of apps at
-    # every start; FORCE installs ours all the same, and an installed one starts offline.
+    # every start; FORCE installs ours all the same, and an installed one starts offline. A
+    # volume that ran Grafana 11 holds a Loki app that version downloaded: it is not loaded.
     GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    GF_PLUGINS_DISABLE_PLUGINS: grafana-lokiexplore-app
     GF_INSTALL_PLUGINS_FORCE: "true"
     GF_INSTALL_PLUGINS: digrich-bubblechart-panel 2.0.1
     INFLUX_BUCKET: ${INFLUX_BUCKET}
