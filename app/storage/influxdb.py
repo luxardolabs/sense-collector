@@ -28,6 +28,12 @@ WRITE_ERRORS = (*MALFORMED_PAYLOAD, OSError, InfluxDBError)
 
 _DROPPED = re.compile(r"dropped=(\d+)")
 
+# InfluxDB quotes the refused line, device names included, in a parse error. A quote the cut
+# below left open runs to the end.
+_QUOTED_LINE = re.compile(r"(unable to parse )'(?:.*'|.*)", re.DOTALL)
+_REASON_READ = 4096
+_REASON_LOGGED = 300
+
 
 def _tag(value: Any) -> Any:
     """A tag value line protocol can carry exactly: it cannot end in a backslash (the
@@ -308,22 +314,27 @@ class InfluxDBStorage:
             return min(int(match.group(1)), sent)
         return sent
 
-    @staticmethod
-    def _server_reason(error: InfluxDBError) -> str | None:
-        """The `message` of InfluxDB's JSON error body, or None when the answer is not one.
+    def _server_reason(self, error: InfluxDBError) -> str | None:
+        """The `message` of a JSON error body, safe to log, or None when there is none.
 
         The logging module withholds the client's error, whose text quotes every response
-        header and the whole body. This one field says why the write was refused. A body that
-        is not InfluxDB's (a proxy's page) is never logged.
+        header and the whole body. This one field says why the write was refused. A gateway
+        can put the request's Authorization header in it, and InfluxDB the refused line, so
+        the token and that line are cut out and the length is bounded.
         """
         body = getattr(getattr(error, "response", None), "data", None)
         if not isinstance(body, str | bytes):
             return None
         try:
             reason = json.loads(body)["message"]
-        except ValueError, KeyError, TypeError:
+        except ValueError, KeyError, TypeError, RecursionError:
             return None
-        return reason if isinstance(reason, str) else None
+        if not isinstance(reason, str):
+            return None
+        if self.token:
+            reason = reason.replace(self.token, "[REDACTED]")
+        reason = _QUOTED_LINE.sub(r"\1a line", reason[:_REASON_READ])
+        return reason[:_REASON_LOGGED]
 
     def _log_write_error(self, error: InfluxDBError) -> None:
         """Log an InfluxDB write failure with actionable guidance (auth/bucket)."""

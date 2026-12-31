@@ -485,10 +485,10 @@ def test_write_error_guidance_is_actionable(influxdb_params, caplog, status, exp
     ],
     ids=["json", "bytes", "not-json", "no-message", "not-text", "not-object", "empty"],
 )
-def test_only_influxdbs_own_message_is_read_from_a_refusal(body, reason):
+def test_only_the_message_field_is_read_from_a_refusal(influxdb_params, body, reason):
     error = InfluxDBError(message="boom")
     error.response = MagicMock(status=422, data=body)
-    assert InfluxDBStorage._server_reason(error) == reason
+    assert InfluxDBStorage(influxdb_params)._server_reason(error) == reason
 
 
 def test_write_error_guidance_names_the_bucket_and_org(influxdb_params, caplog):
