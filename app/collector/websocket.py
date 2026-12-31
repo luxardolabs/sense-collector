@@ -16,6 +16,20 @@ from app.utils.file_validator import FilePathValidator, private_file
 from app.utils.logging import api_logger
 
 
+def _text(msg: str | bytes) -> str:
+    """A frame as text: the server may frame it as bytes."""
+    return msg.decode("utf-8") if isinstance(msg, bytes) else msg
+
+
+def _is_power_update(msg: str) -> bool:
+    """Whether a frame is a realtime power update."""
+    try:
+        data = json.loads(msg)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(data, dict) and data.get("type") == "realtime_update"
+
+
 class WebSocketAuthLimitExceeded(RuntimeError):
     """The server rejected the handshake past WS_AUTH_FAILURE_LIMIT times in a row: the
     credentials are wrong, not stale, and the collector stops so the restart policy shows it."""
@@ -47,18 +61,22 @@ class WebSocketHandler:
         self.auth_failures = 0
         self.is_shutting_down = False
 
+    async def _open_socket(self) -> ClientConnection:
+        """One more connection to the realtime feed."""
+        return await websockets.connect(
+            self.ws_url,
+            additional_headers=self.headers,
+            ping_interval=config.WS_HEARTBEAT_INTERVAL,
+            ping_timeout=config.WS_HEARTBEAT_TIMEOUT,
+            # A peer that never answers the close frame (a dead link) would otherwise
+            # hold shutdown for websockets' 10s default, Docker's whole stop grace.
+            close_timeout=config.WS_CLOSE_TIMEOUT,
+        )
+
     async def connect(self) -> bool:
         """Establish WebSocket connection with proper error handling."""
         try:
-            self.ws = await websockets.connect(
-                self.ws_url,
-                additional_headers=self.headers,
-                ping_interval=config.WS_HEARTBEAT_INTERVAL,
-                ping_timeout=config.WS_HEARTBEAT_TIMEOUT,
-                # A peer that never answers the close frame (a dead link) would otherwise
-                # hold shutdown for websockets' 10s default, Docker's whole stop grace.
-                close_timeout=config.WS_CLOSE_TIMEOUT,
-            )
+            self.ws = await self._open_socket()
             self.connection_start_time = time.time()
             self.last_power_time = time.time()
             api_logger.info(
@@ -162,6 +180,52 @@ class WebSocketHandler:
         except (OSError, TypeError, ValueError) as e:
             api_logger.error("Failed to write received data to file: %s", e)
 
+    async def _replace_connection(self) -> bool:
+        """Move to a new connection while the current one still delivers.
+
+        Sense stops the power updates 15 minutes into a connection. The current one is
+        closed only once a power update has arrived on the new one, so no reading is lost.
+        Both may deliver the same reading: it has the same timestamp and is stored once.
+        Returns False when the new one fails, and run() then reconnects the ordinary way.
+        """
+        old, new = self.ws, None
+        age = time.time() - self.connection_start_time
+        try:
+            async with asyncio.timeout(config.WS_HEARTBEAT_TIMEOUT):
+                new = await self._open_socket()
+                async for msg in new:
+                    text = _text(msg)
+                    if not await self.handle_message(text):
+                        return False
+                    if _is_power_update(text):
+                        self.ws, new = new, None
+                        break
+                else:
+                    return False
+        except (OSError, WebSocketException, TimeoutError) as e:
+            api_logger.warning(
+                "The new connection failed (%s: %s), reconnecting...",
+                type(e).__name__,
+                e,
+            )
+            return False
+        finally:
+            if new is not None:
+                await self._close_quietly(new)
+
+        self.connection_start_time = time.time()
+        self.reconnect_count += 1
+        api_logger.info("Moved to a new connection after %.1fm", age / 60)
+        if old is not None:
+            await self._close_quietly(old)
+        return True
+
+    @staticmethod
+    async def _close_quietly(ws: ClientConnection) -> None:
+        # swallowed-exceptions: best-effort close of a connection already given up.
+        with contextlib.suppress(OSError, WebSocketException):
+            await ws.close()
+
     async def monitor_connection_health(self) -> bool:
         """Monitor connection health and trigger reconnection if needed."""
         while not self.is_shutting_down:
@@ -169,6 +233,12 @@ class WebSocketHandler:
                 current_time = time.time()
                 since_power = current_time - self.last_power_time
                 connection_duration = current_time - self.connection_start_time
+
+                if (
+                    connection_duration >= config.WS_RECONNECT_INTERVAL
+                    and not await self._replace_connection()
+                ):
+                    return False
 
                 # Check if we haven't received a power update in a while
                 if since_power > config.WS_HEARTBEAT_TIMEOUT:
@@ -289,17 +359,18 @@ class WebSocketHandler:
 
     async def _handle_messages(self) -> bool:
         """Handle incoming WebSocket messages."""
-        if not self.ws:
-            return False
-
+        ws = None
         try:
-            async for msg in self.ws:
-                msg_str = msg.decode("utf-8") if isinstance(msg, bytes) else msg
-                if not await self.handle_message(msg_str):
-                    return False
+            # Ends when the connection it reads is still the current one: a connection that
+            # was replaced hands over to its successor.
+            while self.ws is not None and self.ws is not ws:
+                ws = self.ws
+                async for msg in ws:
+                    if not await self.handle_message(_text(msg)):
+                        return False
 
-                if self.is_shutting_down:
-                    return False
+                    if self.is_shutting_down:
+                        return False
 
         except WebSocketException as e:
             api_logger.error("WebSocket error: %s", e)

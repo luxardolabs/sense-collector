@@ -1,5 +1,7 @@
 import asyncio
+import importlib
 import json
+import os
 import time
 from unittest.mock import AsyncMock, patch
 
@@ -35,6 +37,15 @@ class _IterableWS:
 
     async def close(self):
         self.closed = True
+
+
+class _SilentWS(_IterableWS):
+    """A socket that yields its frames and then stays open, sending nothing."""
+
+    async def _gen(self):
+        for f in self._frames:
+            yield f
+        await asyncio.Event().wait()
 
 
 class MockWS:
@@ -246,6 +257,122 @@ async def test_a_connection_that_sends_only_events_is_replaced(monkeypatch):
         finally:
             run.cancel()
             await asyncio.gather(run, return_exceptions=True)
+
+
+class _Sense:
+    """A real server that numbers each reading by the clock and sends it to every open
+    connection, as Sense does. `refuse` lists the connections it closes unanswered."""
+
+    TICK = 0.02
+
+    def __init__(self, refuse=(), first_reading_after=0.0):
+        self.refuse = refuse
+        self.first_reading_after = first_reading_after
+        self.opened = 0
+        self.open_now = 0
+        self.most_open = 0
+        self.start = time.monotonic()
+
+    async def __call__(self, ws):
+        self.opened += 1
+        if self.opened in self.refuse:
+            return
+        self.open_now += 1
+        self.most_open = max(self.most_open, self.open_now)
+        try:
+            await ws.send(json.dumps({"type": "hello"}))
+            await asyncio.sleep(self.first_reading_after)
+            while True:
+                n = int((time.monotonic() - self.start) / self.TICK)
+                await ws.send(json.dumps({"type": "realtime_update", "n": n}))
+                await asyncio.sleep(self.TICK / 4)
+        finally:
+            self.open_now -= 1
+
+
+async def _collect_from(sense, seconds):
+    """Run the handler against `sense`; the numbers it read, and its reconnect delays."""
+    read = []
+
+    async def on_data(data):
+        if data["type"] == "realtime_update":
+            read.append(data["n"])
+
+    async with serve(sense, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        handler = WebSocketHandler(f"ws://127.0.0.1:{port}", {}, on_data)
+        with patch.object(handler, "_handle_reconnection_delay", AsyncMock()) as delay:
+            run = asyncio.create_task(handler.run())
+            await asyncio.sleep(seconds)
+            still_open = sense.open_now
+            run.cancel()
+            await asyncio.gather(run, return_exceptions=True)
+    return read, delay.await_count, still_open
+
+
+@pytest.fixture
+def quick_replacement(monkeypatch):
+    monkeypatch.setattr(config, "WS_RECONNECT_INTERVAL", 0.5, raising=False)
+    monkeypatch.setattr(config, "WS_HEALTH_CHECK_INTERVAL", 0.05)
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_replacement_loses_no_reading(quick_replacement):
+    """The new connection is slow to deliver; the old one covers until it does."""
+    sense = _Sense(first_reading_after=0.2)
+    read, delays, still_open = await _collect_from(sense, 2.5)
+    assert sense.opened >= 3
+    assert delays == 0
+    assert sense.most_open == 2
+    assert still_open <= 2
+    missing = set(range(min(read), max(read) + 1)) - set(read)
+    assert not missing
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_that_fails_reconnects_the_ordinary_way(quick_replacement):
+    sense = _Sense(refuse=(2,))
+    read, delays, _ = await _collect_from(sense, 1.0)
+    assert delays == 1
+    assert sense.opened >= 3
+    assert read
+
+
+@pytest.mark.asyncio
+async def test_a_refused_handshake_for_a_replacement_keeps_the_collector_running(
+    handler,
+):
+    handler.ws = MockWS()
+    with patch.object(
+        handler, "_open_socket", AsyncMock(side_effect=InvalidHandshake("503"))
+    ):
+        assert await handler._replace_connection() is False
+    assert not handler.ws.closed
+
+
+@pytest.mark.asyncio
+async def test_a_silent_replacement_is_closed_and_the_old_one_kept(
+    handler, monkeypatch
+):
+    """It connects and says hello, but no power update comes."""
+    monkeypatch.setattr(config, "WS_HEARTBEAT_TIMEOUT", 0.1)
+    old, new = MockWS(), _SilentWS(['{"type":"hello"}', "{not json", b"[]"])
+    handler.ws = old
+    with patch.object(handler, "_open_socket", AsyncMock(return_value=new)):
+        assert await handler._replace_connection() is False
+    assert new.closed
+    assert handler.ws is old
+
+
+def test_the_scheduled_reconnect_comes_before_sense_stops_the_power_updates():
+    """Sense stops them 15 minutes into every connection, so no setting may reach that."""
+    assert config.WS_RECONNECT_INTERVAL == 600
+    with patch.dict("os.environ", {"SENSE_COLLECTOR_WS_RECONNECT_INTERVAL": "3600"}):
+        try:
+            assert importlib.reload(config).WS_RECONNECT_INTERVAL < 15 * 60
+        finally:
+            os.environ.pop("SENSE_COLLECTOR_WS_RECONNECT_INTERVAL")
+            importlib.reload(config)
 
 
 class TestMonitorConnectionHealth:
