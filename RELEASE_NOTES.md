@@ -8,6 +8,7 @@ The format is defined in [`app/release_notes/writing-guide.md`](app/release_note
 
 ## Versions
 
+- [2026.12.3](app/release_notes/2026.12.3.md) — 2026-12-31 — readings survive a database outage of up to 10 minutes; drop-in upgrade
 - [2026.12.2](app/release_notes/2026.12.2.md) — 2026-12-31 — fixes a gap in the power readings every 15 minutes; everyone should upgrade
 - [2026.12.1](app/release_notes/2026.12.1.md) — 2026-12-30 — security update for the bundled InfluxDB and Grafana; copy your data volumes before upgrading them; short two-factor secrets are refused
 - [2026.12.0](app/release_notes/2026.12.0.md) — 2026-12-21 — security update; container logs capped at 50 MB; drop-in upgrade

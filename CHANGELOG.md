@@ -8,6 +8,7 @@ The format is defined in [`app/change_logs/writing-guide.md`](app/change_logs/wr
 
 ## Versions
 
+- [2026.12.3](app/change_logs/2026.12.3.md) — 2026-12-31 — readings held in memory while InfluxDB is down and stored when it is back, bounded by age and size
 - [2026.12.2](app/change_logs/2026.12.2.md) — 2026-12-31 — power updates renewed every 10 minutes, before Sense stops them; the reconnect timer counts power updates only
 - [2026.12.1](app/change_logs/2026.12.1.md) — 2026-12-30 — bundled InfluxDB 2.10.3 and Grafana 13.4.1 (CVEs), every dependency at latest, no event refused over a field, guards to luxarch 0.393.0
 - [2026.12.0](app/change_logs/2026.12.0.md) — 2026-12-21 — OS-layer CVEs cleared, control characters escaped in logged tracebacks, capped container logs, guards to luxarch 0.389.0
