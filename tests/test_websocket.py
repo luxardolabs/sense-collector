@@ -281,7 +281,7 @@ class _Sense:
             if self.answers.get(n) == "silent":
                 await ws.wait_closed()
             self.latest = time.monotonic()
-            while True:
+            while ws.close_code is None:
                 if time.monotonic() - self.latest < self.LIMIT:
                     await ws.send(json.dumps({"type": "realtime_update", "via": n}))
                 await asyncio.sleep(0.02)
