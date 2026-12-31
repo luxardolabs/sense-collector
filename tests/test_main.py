@@ -325,7 +325,8 @@ class TestValidateEnvironment:
         "secret",
         [
             "JBSWY3DPEHPK3PXPJBSWY3DPEH",
-            "JBSWY3DPEHPK3PX",
+            "JBSWY3DPEHPK3PXPJB",
+            "JBSWY3DPEHPK3PXP",
             "JBSWY3DPEHPK3PXPJBSWY3DPEH======",
         ],
     )
