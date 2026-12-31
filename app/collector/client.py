@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import json
 import time
+import warnings
 from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 import aiofiles
 import httpx
 import pyotp
+from pyotp.exceptions import InsecureSecretWarning
 
 from app.collector.endpoints import SenseAPIEndpoints
 from app.collector.websocket import handle_websocket_connection
@@ -46,6 +48,13 @@ def _mfa_token(response: httpx.Response) -> str | None:
     return token if isinstance(token, str) and token else None
 
 
+def _totp_code(secret: str) -> str:
+    """The current code. Sense chooses the secret's length, so pyotp's advice to use a longer
+    one is nothing an operator can act on, and it would reach stderr as a bare text line."""
+    with warnings.catch_warnings(action="ignore", category=InsecureSecretWarning):
+        return pyotp.TOTP(secret).now()
+
+
 async def authenticate_with_sense(
     client: httpx.AsyncClient,
     username: str,
@@ -80,7 +89,7 @@ async def authenticate_with_sense(
                 SenseAPIEndpoints.AUTHENTICATE_MFA,
                 headers=headers,
                 data={
-                    "totp": pyotp.TOTP(mfa_secret).now(),
+                    "totp": _totp_code(mfa_secret),
                     "mfa_token": mfa_token,
                     "client_time": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 },
