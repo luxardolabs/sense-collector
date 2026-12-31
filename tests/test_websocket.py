@@ -2,7 +2,7 @@ import asyncio
 import importlib
 import json
 import time
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -11,6 +11,7 @@ from websockets.exceptions import InvalidHandshake, WebSocketException
 
 from app.collector.websocket import (
     RENEW_RETRY,
+    RENEW_TIMEOUT,
     WebSocketAuthLimitExceeded,
     WebSocketHandler,
     handle_websocket_connection,
@@ -320,7 +321,8 @@ def quick_renewal(monkeypatch):
     """Renew at half of the server's limit; the watchdog fires if the updates ever stop."""
     monkeypatch.setattr(config, "WS_RENEW_INTERVAL", 0.4, raising=False)
     monkeypatch.setattr("app.collector.websocket.RENEW_RETRY", 0.05, raising=False)
-    monkeypatch.setattr(config, "WS_HEARTBEAT_TIMEOUT", 1.2)
+    monkeypatch.setattr("app.collector.websocket.RENEW_TIMEOUT", 0.3)
+    monkeypatch.setattr(config, "WS_HEARTBEAT_TIMEOUT", 1.5)
     monkeypatch.setattr(config, "WS_HEALTH_CHECK_INTERVAL", 0.05)
 
 
@@ -341,10 +343,9 @@ async def test_one_connection_reads_on_past_the_limit(quick_renewal):
 async def test_a_failed_renewal_is_tried_again_and_costs_nothing(
     quick_renewal, monkeypatch, answer
 ):
-    monkeypatch.setattr(config, "WS_HEARTBEAT_TIMEOUT", 0.8)
-    monkeypatch.setattr(_Sense, "LIMIT", 2.5)
+    monkeypatch.setattr(_Sense, "LIMIT", 1.5)
     sense = _Sense({2: answer})
-    read, reconnects, _ = await _read_from(sense, 3.8)
+    read, reconnects, _ = await _read_from(sense, 3.5)
     assert read == {1}
     assert reconnects == 0
     assert sense.opened >= 3
@@ -368,13 +369,62 @@ async def test_a_failed_renewal_never_logs_the_token(handler, caplog):
     assert "secret-token" not in caplog.text
 
 
+@pytest.mark.asyncio
+async def test_a_cancelled_close_leaves_no_socket_open(handler):
+    """The reader can end while a renewal waits for a peer that ignores the close."""
+
+    class IgnoresTheClose(_IterableWS):
+        transport = MagicMock()
+        closing = asyncio.Event()
+
+        async def close(self):
+            self.closing.set()
+            await asyncio.Event().wait()
+
+    ws = IgnoresTheClose(['{"type":"realtime_update"}'])
+    with patch.object(handler, "_open_socket", AsyncMock(return_value=ws)):
+        renewal = asyncio.create_task(handler._renew_power_updates())
+        await asyncio.wait_for(ws.closing.wait(), timeout=5)
+        ws.transport.abort.assert_not_called()
+        renewal.cancel()
+        await asyncio.gather(renewal, return_exceptions=True)
+    ws.transport.abort.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_a_silent_renewal_ends_whatever_the_watchdog_is_set_to(
+    handler, monkeypatch
+):
+    monkeypatch.setattr(config, "WS_HEARTBEAT_TIMEOUT", 600)
+    monkeypatch.setattr("app.collector.websocket.RENEW_TIMEOUT", 0.05, raising=False)
+
+    async def silent():
+        yield '{"type":"hello"}'
+        await asyncio.Event().wait()
+
+    ws = MagicMock(close=AsyncMock())
+    ws.__aiter__ = lambda _: silent()
+    with patch.object(handler, "_open_socket", AsyncMock(return_value=ws)):
+        async with asyncio.timeout(5):
+            assert await handler._renew_power_updates() is False
+
+
+@pytest.mark.asyncio
+async def test_a_failed_sign_in_in_a_renewal_names_no_attempt(handler, caplog):
+    """Only rejections of the connection itself count towards giving up."""
+    handler.refresh_url = AsyncMock(side_effect=RuntimeError("login down"))
+    await handler._refresh_credentials()
+    assert "Re-authentication failed: login down" in caplog.text
+    assert "attempt" not in caplog.text
+
+
 def test_every_renewal_setting_leaves_time_for_another_try():
-    """Sense's limit is 15 minutes; a try can take WS_HEARTBEAT_TIMEOUT."""
+    """Sense's limit is 15 minutes, whatever WS_HEARTBEAT_TIMEOUT is set to."""
     assert config.WS_RENEW_INTERVAL == 600
     with patch.dict("os.environ", {"SENSE_COLLECTOR_WS_RENEW_INTERVAL": "3600"}):
         longest = importlib.reload(config).WS_RENEW_INTERVAL
     importlib.reload(config)
-    assert longest + 2 * config.WS_HEARTBEAT_TIMEOUT + RENEW_RETRY < 15 * 60
+    assert longest + 2 * RENEW_TIMEOUT + RENEW_RETRY < 15 * 60
 
 
 class TestMonitorConnectionHealth:

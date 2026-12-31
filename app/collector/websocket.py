@@ -18,6 +18,8 @@ from app.utils.logging import api_logger
 # Seconds before another try when the power updates could not be renewed: with the longest
 # WS_RENEW_INTERVAL one more try still fits before Sense stops them.
 RENEW_RETRY = 30
+# Seconds a renewal may take. Its own limit: WS_HEARTBEAT_TIMEOUT can be set to 10 minutes.
+RENEW_TIMEOUT = 30
 
 
 def _is_power_update(msg: str | bytes) -> bool:
@@ -188,15 +190,19 @@ class WebSocketHandler:
         nothing is stored twice.
         """
         try:
-            async with asyncio.timeout(config.WS_HEARTBEAT_TIMEOUT):
+            async with asyncio.timeout(RENEW_TIMEOUT):
                 ws = await self._open_socket()
                 try:
                     async for msg in ws:
                         if _is_power_update(msg):
                             return True
                 finally:
-                    with contextlib.suppress(OSError, WebSocketException):
-                        await ws.close()
+                    try:
+                        with contextlib.suppress(OSError, WebSocketException):
+                            await ws.close()
+                    finally:
+                        # A close cut short by a cancel would leave the socket open.
+                        ws.transport.abort()
             api_logger.warning("Could not renew the power updates: closed by Sense")
         except InvalidStatus as e:
             status = e.response.status_code
@@ -406,6 +412,10 @@ class WebSocketHandler:
         # what turns a PERSISTENT failure into an exit. Count it, back off, try again.
         # Still true at b15ee4503c (added 2026-09-15, reviewed 2026-12-20)
         except Exception as e:
+            if not self.auth_failures:
+                # From a renewal: the connection in use works, so nothing is counted.
+                api_logger.error("Re-authentication failed: %s", e)
+                return
             api_logger.error(
                 "Re-authentication failed (attempt %s of %s before giving up): %s",
                 self.auth_failures,
