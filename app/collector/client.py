@@ -27,6 +27,9 @@ from app.utils.time import convert_to_epoch
 # into one log line, which is the swallow `--sweep swallowed-exceptions` exists to catch.
 MALFORMED_PAYLOAD = (KeyError, IndexError, TypeError, ValueError)
 
+# Longer than any device id Sense sends; InfluxDB cannot store a tag over 64 KB.
+MAX_DEVICE_ID = 1000
+
 # Expected failures when writing an export file: the filesystem, or a payload that will not
 # serialize to JSON.
 EXPORT_WRITE_ERRORS = (OSError, TypeError, ValueError)
@@ -916,7 +919,7 @@ class SenseCollector:
         (Sense sends both a 'device_states' message with a `states` list and a
         'device_states_changed' message with a `device_states` list — same per-item shape)."""
         timestamp = int(datetime.now(UTC).timestamp())
-        usable: list[tuple[str, str, str]] = []
+        usable: list[tuple[str, str | None, str | None]] = []
         for state in states:
             if not isinstance(state, dict):
                 api_logger.warning("Expected state to be a dict, got %s", type(state))
@@ -927,6 +930,16 @@ class SenseCollector:
                 continue
             mode = state.get("mode", "")
             device_state = state.get("state", "")
+            # All states of a message are one write, and InfluxDB refuses a whole write over
+            # one line it cannot read.
+            if (
+                not isinstance(device_id, str)
+                or len(device_id) > MAX_DEVICE_ID
+                or not isinstance(mode, str | None)
+                or not isinstance(device_state, str | None)
+            ):
+                api_logger.warning("Device state skipped: a value is not usable text")
+                continue
             api_logger.debug(
                 "Device state: %s - mode:%s, state:%s", device_id, mode, device_state
             )

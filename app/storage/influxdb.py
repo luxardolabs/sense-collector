@@ -29,6 +29,11 @@ MALFORMED_PAYLOAD = (KeyError, IndexError, TypeError, ValueError)
 # The above plus what an actual InfluxDB write can fail with.
 WRITE_ERRORS = (*MALFORMED_PAYLOAD, OSError, InfluxDBError)
 
+
+class NotInfluxDBError(ConnectionError):
+    """Something else answered a write: a gateway's page, or the login page it redirects to."""
+
+
 # What says InfluxDB is not there, or not ready, whatever the write holds.
 NO_ANSWER = (OSError, TimeoutError, aiohttp.ClientError)
 NOT_WRITTEN = (InfluxDBError, *NO_ANSWER)
@@ -37,13 +42,15 @@ NOT_WRITTEN = (InfluxDBError, *NO_ANSWER)
 _RETRY_STATUS = frozenset({401, 403, 404, 408, 429})
 # Seconds a cycle's own write may take before it is held: the WebSocket reader waits for it,
 # and 30 seconds without a power update make the collector reconnect to Sense.
-FIRST_TRY_LIMIT = 5
+FIRST_TRY_LIMIT = 3
 # Seconds between tries while InfluxDB takes no writes, doubled up to the second one.
 RETRY_DELAY = 1
 RETRY_DELAY_CAP = 10
 RETRY_LOG_INTERVAL = 60
-# About how much of what is held goes into one request.
+# At most about how much of what is held goes into one request, and what share of the size
+# limit: what is being sent cannot be dropped to make room for newer readings.
 BATCH_BYTES = 1024**2
+BATCH_SHARE = 8
 # Seconds shutdown spends on storing what is held; Docker kills the container after 10.
 CLOSE_LIMIT = 3
 
@@ -329,12 +336,17 @@ class InfluxDBStorage:
         writable: list[Point] = []
         for point in points:
             try:
-                point.to_line_protocol().encode()
+                line = point.to_line_protocol().encode()
             except (TypeError, ValueError, OverflowError) as e:
                 self.write_stats["failed"] += 1
                 storage_logger.error("Dropping one unwritable point: %s", e)
-            else:
+                continue
+            if line:
                 writable.append(point)
+            else:
+                # InfluxDB answers a write of nothing with a 500, as if it were down.
+                self.write_stats["failed"] += 1
+                storage_logger.error("Dropping one point without any value")
         lost = len(points) - len(writable)
         points = writable
         if not points:
@@ -351,9 +363,7 @@ class InfluxDBStorage:
                 for p in points:
                     storage_logger.debug("Writing point: %s", p.to_line_protocol())
             async with asyncio.timeout(self._first_try_limit() if can_hold else None):
-                await self.write_api.write(
-                    bucket=self.bucket, org=self.org, record=points
-                )
+                await self._write(self.write_api, record=points)
             self.write_stats["successful"] += len(points)
         except asyncio.CancelledError:
             # Shutdown or a reconnect: whether InfluxDB took the write is not known.
@@ -373,6 +383,12 @@ class InfluxDBStorage:
             storage_logger.exception("Error writing to InfluxDB")
             return False
         return lost == 0
+
+    async def _write(self, api: WriteApiAsync, **what: Any) -> None:
+        """One write request. The client answers False for a success that is not InfluxDB's
+        own (204, or 201 from a compatible server)."""
+        if await api.write(bucket=self.bucket, org=self.org, **what) is False:
+            raise NotInfluxDBError
 
     @staticmethod
     def _first_try_limit() -> float:
@@ -432,13 +448,13 @@ class InfluxDBStorage:
         started = last_logged = time.monotonic()
         delay = RETRY_DELAY
         stored = 0
-        one_by_one = 0
+        largest = min(BATCH_BYTES, self.held.max_bytes // BATCH_SHARE)
+        limit = largest
         try:
             await self._pause(delay)
-            while self.write_api is not None and (
-                batch := self.held.take(0 if one_by_one else BATCH_BYTES)
-            ):
+            while self.write_api is not None and (batch := self.held.take(limit)):
                 points = sum(write.points for write in batch)
+                half = sum(write.size for write in batch) // 2
                 try:
                     await self._write_held(batch)
                 except asyncio.CancelledError:
@@ -446,6 +462,9 @@ class InfluxDBStorage:
                     raise
                 except NOT_WRITTEN as e:
                     if _worth_retrying(e):
+                        if isinstance(e, TimeoutError):
+                            # It can be the size that InfluxDB is too slow for.
+                            limit = half
                         self.held.put_back()
                         self._count_held()
                         self._log_outage(e)
@@ -454,13 +473,12 @@ class InfluxDBStorage:
                         await self._pause(delay)
                         delay = min(delay * 2, RETRY_DELAY_CAP)
                     elif len(batch) > 1:
-                        # One refused cycle must not cost the others: find it.
+                        # One refused cycle must not cost the others: close in on it.
                         self.held.put_back()
-                        one_by_one = len(batch)
+                        limit = half
                     else:
                         self.held.settle()
                         self._count_failed_write(e, points)
-                        one_by_one = max(0, one_by_one - 1)
                 except Exception:
                     self.held.settle()
                     self.write_stats["failed"] += points
@@ -470,7 +488,7 @@ class InfluxDBStorage:
                     self.write_stats["successful"] += points
                     stored += points
                     delay = RETRY_DELAY
-                    one_by_one = max(0, one_by_one - 1)
+                    limit = min(max(limit, 1) * 2, largest)
                 self._count_held()
                 if time.monotonic() - last_logged >= RETRY_LOG_INTERVAL:
                     last_logged = time.monotonic()
@@ -493,9 +511,8 @@ class InfluxDBStorage:
             lines.setdefault(write.precision, []).append(write.lines)
         for precision, group in lines.items():
             if self.write_api is not None:
-                await self.write_api.write(
-                    bucket=self.bucket,
-                    org=self.org,
+                await self._write(
+                    self.write_api,
                     record=b"\n".join(group),
                     write_precision=precision,
                 )
@@ -1221,7 +1238,10 @@ class InfluxDBStorage:
         await self.write_points(points)
 
     async def persist_device_states(
-        self, monitor_id: str, states: list[tuple[str, str, str]], timestamp: int
+        self,
+        monitor_id: str,
+        states: list[tuple[str, str | None, str | None]],
+        timestamp: int,
     ) -> None:
         """Persist the device states of one message, each a device id, mode and state, as one
         write: the WebSocket reader waits for it."""

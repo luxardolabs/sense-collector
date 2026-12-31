@@ -168,7 +168,7 @@ async def test_a_server_that_never_answers_does_not_stop_the_reading(server, sto
 
 
 def test_the_first_try_always_ends_before_the_reconnect_timer(monkeypatch):
-    monkeypatch.setattr(influxdb, "FIRST_TRY_LIMIT", 5)
+    monkeypatch.setattr(influxdb, "FIRST_TRY_LIMIT", 3)
     monkeypatch.setattr(config, "WS_HEARTBEAT_TIMEOUT", 5)
     assert InfluxDBStorage._first_try_limit() == 2.5
 
@@ -292,7 +292,7 @@ def test_writes_put_back_are_the_oldest_again():
     held = HeldWrites(max_seconds=600, max_bytes=2**20)
     for second in (1, 2, 3):
         held.add(_reading(second))
-    taken = held.take(held_writes._OVERHEAD + 20)
+    taken = held.take(2 * (held_writes._OVERHEAD + 10))
     assert [w.lines for w in taken] == [b"m v=1i 1", b"m v=2i 2"]
     assert held.points == 3
     held.put_back()
@@ -459,3 +459,100 @@ async def test_a_real_influxdb_stores_the_held_readings_at_their_own_time(monkey
         (r.get_time().timestamp(), r.get_value()) for t in tables for r in t.records
     ]
     assert rows == [(epoch + s, 100.0 + s) for s in range(3)]
+
+
+@pytest.mark.asyncio
+async def test_a_page_in_place_of_influxdb_is_an_outage(server, storage, caplog):
+    """A gateway's maintenance page, or the login page it redirects to, answers 200."""
+    caplog.set_level(logging.INFO)
+    server.answer = 200
+    for second in (1, 2):
+        await storage.write_points(_reading(second))
+    await asyncio.sleep(0.1)
+    assert storage.write_stats == {"successful": 0, "failed": 0, "pending": 2}
+    assert "NotInfluxDBError" in caplog.text
+    server.answer = 204
+    await _until(lambda: storage._retry_task is None)
+    assert server.stored == ["m v=1i 1", "m v=2i 2"]
+
+
+@pytest.mark.asyncio
+async def test_a_point_without_any_value_is_not_an_outage(server, storage):
+    """InfluxDB answers a write of nothing with a 500."""
+    empty = Point("m").field("v", None).time(1, write_precision="s")
+    assert await storage.write_points([empty]) is False
+    assert server.tries == 0
+    assert await storage.write_points([empty, *_reading(2)]) is False
+    assert server.stored == ["m v=2i 2"]
+    assert storage.write_stats == {"successful": 1, "failed": 2, "pending": 0}
+
+
+@pytest.mark.asyncio
+async def test_a_hanging_try_does_not_make_new_readings_the_ones_dropped(
+    server, storage
+):
+    storage.held.max_bytes = 80 * (held_writes._OVERHEAD + 10)
+    server.answer = 503
+    for second in range(80):
+        await storage.write_points(_reading(second))
+    tries = server.tries
+    server.answer = None
+    await _until(lambda: server.tries > tries)
+    for second in range(80, 160):
+        await storage.write_points(_reading(second))
+    for write in storage.held._writes:
+        assert int(write.lines.split()[-1]) >= 80
+    assert len(storage.held._writes) >= 60
+
+
+@pytest.mark.asyncio
+async def test_one_refused_cycle_in_a_long_backlog_is_found_quickly(server, storage):
+    server.answer = 503
+    for second in range(600):
+        await storage.write_points(_reading(second))
+    server.refuse_line = "v=333i"
+    server.answer = 204
+    tries = server.tries
+    await _until(lambda: storage._retry_task is None)
+    assert sorted(int(x.split()[-1]) for x in server.stored) == [
+        s for s in range(600) if s != 333
+    ]
+    assert storage.write_stats == {"successful": 599, "failed": 1, "pending": 0}
+    assert server.tries - tries < 40
+
+
+@pytest.mark.parametrize("longer", [1, 2], ids=["first", "second"])
+@pytest.mark.asyncio
+async def test_a_refused_cycle_longer_than_its_neighbour_is_found(
+    server, storage, longer
+):
+    server.answer = 503
+    for second in (1, 2):
+        text = "x" * (500 if second == longer else 1)
+        await storage.write_points([Point("m").field("v", text).time(second, "s")])
+    server.refuse_line = "xx"
+    server.answer = 204
+    await _until(lambda: storage._retry_task is None)
+    assert server.stored == [f'm v="x" {3 - longer}']
+    assert storage.write_stats == {"successful": 1, "failed": 1, "pending": 0}
+
+
+@pytest.mark.asyncio
+async def test_a_try_that_times_out_is_made_smaller(server, storage, monkeypatch):
+    """A server too slow for a large request still takes small ones."""
+    sizes: list[int] = []
+    real = storage.write_api.write
+
+    async def slow_for_large(**what):
+        sizes.append(len(what["record"]))
+        if sizes[-1] > 200:
+            raise TimeoutError
+        return await real(**what)
+
+    server.answer = 503
+    for second in range(100):
+        await storage.write_points(_reading(second))
+    server.answer = 204
+    monkeypatch.setattr(storage.write_api, "write", slow_for_large)
+    await _until(lambda: storage._retry_task is None)
+    assert server.stored == [f"m v={s}i {s}" for s in range(100)]

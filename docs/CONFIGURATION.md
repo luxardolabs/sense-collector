@@ -151,14 +151,14 @@ A WebSocket handshake rejected with 401 or 403 is followed by a retry, with a re
 
 ## InfluxDB Configuration
 
-| Variable                                     | Default | Min  | Max    | Description                                                                                       |
-| -------------------------------------------- | ------- | ---- | ------ | ------------------------------------------------------------------------------------------------- |
-| `SENSE_COLLECTOR_INFLUXDB_TIMEOUT`           | `30000` | 5000 | 120000 | InfluxDB timeout (milliseconds)                                                                   |
-| `SENSE_COLLECTOR_INFLUXDB_ENABLE_GZIP`       | `true`  | -    | -      | Enable gzip compression                                                                           |
-| `SENSE_COLLECTOR_INFLUXDB_RETRY_MAX_SECONDS` | `600`   | 0    | 86400  | How old a reading held in memory may get while InfluxDB takes no writes (seconds); `0` holds none |
-| `SENSE_COLLECTOR_INFLUXDB_RETRY_MAX_MB`      | `32`    | 1    | 1024   | How much memory the held readings may use (MB)                                                    |
+| Variable                                     | Default | Min  | Max    | Description                                                                                                                                                  |
+| -------------------------------------------- | ------- | ---- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `SENSE_COLLECTOR_INFLUXDB_TIMEOUT`           | `30000` | 5000 | 120000 | InfluxDB timeout (milliseconds)                                                                                                                              |
+| `SENSE_COLLECTOR_INFLUXDB_ENABLE_GZIP`       | `true`  | -    | -      | Enable gzip compression                                                                                                                                      |
+| `SENSE_COLLECTOR_INFLUXDB_RETRY_MAX_SECONDS` | `600`   | 0    | 86400  | How old a reading held in memory may get while InfluxDB takes no writes (seconds); `0` holds none; below 30 little is held, as tries can be 10 seconds apart |
+| `SENSE_COLLECTOR_INFLUXDB_RETRY_MAX_MB`      | `32`    | 1    | 1024   | How much memory the held readings may use (MB)                                                                                                               |
 
-**When InfluxDB is down**, the collector goes on reading from Sense and holds the readings in memory. It tries again after 1 second, then less often, up to every 10 seconds, and stores everything held, in order and at its original time, once InfluxDB takes writes again. Past either limit the oldest readings are dropped. This covers a server that cannot be reached, does not answer within 5 seconds, or answers with a server error, a rate limit, or 401, 403, 404 or 408. Data InfluxDB refuses for its content (400, 422) is not tried again. What is held is lost if the collector itself stops before InfluxDB is back. InfluxDB must be reachable when the collector starts.
+**When InfluxDB is down**, the collector goes on reading from Sense and holds the readings in memory. It tries again after 1 second, then less often, up to every 10 seconds, and stores everything held, in order and at its original time, once InfluxDB takes writes again. Past either limit the oldest readings are dropped. This covers a server that cannot be reached, does not answer within 3 seconds, or answers with a server error, a rate limit, or 401, 403, 404 or 408. Data InfluxDB refuses for its content (400, 422) is not tried again. What is held is lost if the collector itself stops before InfluxDB is back. InfluxDB must be reachable when the collector starts.
 
 To ride out longer outages raise both limits: ten minutes of a home with 16 active devices take about 5 MB, and the container's own memory limit must leave room for it.
 

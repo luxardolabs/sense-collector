@@ -56,11 +56,14 @@ class HeldWrites:
         self._trim()
 
     def take(self, max_bytes: int) -> list[HeldWrite]:
-        """The oldest writes, at least one and up to about `max_bytes`; empty when nothing is
-        held. Follow it with settle() or put_back()."""
+        """The oldest writes, at least one and never past `max_bytes` with more than one, so
+        half of what was taken is always fewer; empty when nothing is held. Follow it with
+        settle() or put_back()."""
         self._trim()
         size = 0
-        while self._writes and (not self._taken or size < max_bytes):
+        while self._writes and (
+            not self._taken or size + self._writes[0].size <= max_bytes
+        ):
             self._taken.append(self._writes.popleft())
             size += self._taken[-1].size
         return list(self._taken)

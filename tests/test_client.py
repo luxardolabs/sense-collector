@@ -561,9 +561,11 @@ class TestHandleDeviceStates:
             {
                 "states": [
                     {"device_id": "ac", "mode": {"on": 1}, "state": "active"},
+                    {"device_id": "tv", "mode": "on", "state": 2**63},
+                    {"device_id": "x" * 70_000, "mode": "on", "state": "active"},
                     "not an object",
                     {"device_id": "fridge", "mode": "off", "state": "idle"},
-                    {"device_id": "oven", "mode": "off", "state": "idle"},
+                    {"device_id": "oven", "mode": None, "state": "idle"},
                 ]
             }
         )
