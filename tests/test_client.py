@@ -41,7 +41,7 @@ def storage():
     s.persist_device_data = AsyncMock()
     s.persist_monitor_status = AsyncMock()
     s.persist_timeline_data = AsyncMock()
-    s.persist_device_state = AsyncMock()
+    s.persist_device_states = AsyncMock()
     s.persist_data_change = AsyncMock()
     s.persist_hello_event = AsyncMock()
     s.device_queue = MagicMock()
@@ -548,22 +548,28 @@ class TestHandleDeviceStates:
                 ]
             }
         )
-        assert storage.persist_device_state.await_count == 2
+        states = storage.persist_device_states.await_args.kwargs["states"]
+        assert states == [("ac", "on", "active"), ("fridge", "off", "idle")]
         assert collector.activity_stats["device_state_changes"] == 2
 
     @pytest.mark.asyncio
-    async def test_one_bad_state_does_not_stop_the_rest(self, collector, storage):
-        """Per-device isolation: a malformed entry must not drop its siblings."""
-        storage.persist_device_state.side_effect = [ValueError("bad"), None]
-        await collector.handle_device_states(
+    async def test_one_bad_state_does_not_stop_the_rest(self):
+        """Per-device isolation: a malformed entry must not drop its siblings. One message
+        is one write, because the WebSocket reader waits for each."""
+        storage = TestHeartbeat._real_storage()
+        await SenseCollector("u", "p", storage).handle_device_states(
             {
                 "states": [
-                    {"device_id": "ac", "mode": "on", "state": "active"},
+                    {"device_id": "ac", "mode": {"on": 1}, "state": "active"},
+                    "not an object",
                     {"device_id": "fridge", "mode": "off", "state": "idle"},
+                    {"device_id": "oven", "mode": "off", "state": "idle"},
                 ]
             }
         )
-        assert storage.persist_device_state.await_count == 2
+        storage.write_api.write.assert_awaited_once()
+        written = storage.write_api.write.await_args.kwargs["record"]
+        assert [p._tags["device_id"] for p in written] == ["fridge", "oven"]
 
 
 class TestHandleTimelineEvent:

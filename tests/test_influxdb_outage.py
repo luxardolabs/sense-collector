@@ -26,6 +26,8 @@ class Server:
 
     def __init__(self) -> None:
         self.answer: int | None = 204
+        self.delay = 0.0
+        self.raw: bytes | None = None
         self.refuse_line = ""
         self.tries = 0
         self.stored: list[str] = []
@@ -59,6 +61,11 @@ class Server:
                     status = 422
                 if status is None:
                     await asyncio.sleep(3600)
+                await asyncio.sleep(self.delay)
+                if self.raw is not None:
+                    writer.write(self.raw)
+                    await writer.drain()
+                    return
                 if status == 204:
                     self.stored += body.split("\n")
                     query = head.decode().split(" ")[1]
@@ -263,7 +270,7 @@ async def test_shutdown_during_an_outage_is_quick_and_says_what_is_lost(
     started = time.monotonic()
     await storage.close()
     assert time.monotonic() - started < 2
-    assert "2 held points lost" in caplog.text
+    assert "Shut down with 2 held points not stored" in caplog.text
     assert storage.write_stats == {"successful": 0, "failed": 2, "pending": 0}
 
 
@@ -275,21 +282,139 @@ def test_readings_past_the_age_limit_are_dropped(monkeypatch):
     now += 400
     held.add(_reading(2))
     now += 201
-    write = held.take()
-    assert write is not None and write.lines == b"m v=2i 2"
+    assert [w.lines for w in held.take(0)] == [b"m v=2i 2"]
+    held.settle()
     assert held.pop_dropped() == 1
     assert (held.points, held.size) == (0, 0)
 
 
-def test_a_write_put_back_is_the_oldest_again():
+def test_writes_put_back_are_the_oldest_again():
     held = HeldWrites(max_seconds=600, max_bytes=2**20)
-    held.add(_reading(1))
-    held.add(_reading(2))
-    first = held.take()
-    assert first is not None
-    held.put_back(first)
-    assert held.take() == first
-    assert held.points == 1
+    for second in (1, 2, 3):
+        held.add(_reading(second))
+    taken = held.take(held_writes._OVERHEAD + 20)
+    assert [w.lines for w in taken] == [b"m v=1i 1", b"m v=2i 2"]
+    assert held.points == 3
+    held.put_back()
+    assert [w.lines for w in held.take(2**20)] == [
+        b"m v=1i 1",
+        b"m v=2i 2",
+        b"m v=3i 3",
+    ]
+
+
+@pytest.mark.parametrize("hold", [600, 0], ids=["held", "holding-off"])
+@pytest.mark.asyncio
+async def test_a_write_cancelled_in_its_first_try_is_not_lost_silently(
+    server, storage, monkeypatch, hold
+):
+    """Shutdown and a reconnect cancel the reader while it waits for InfluxDB."""
+    monkeypatch.setattr(config, "INFLUXDB_RETRY_MAX_SECONDS", hold)
+    server.answer = None
+    task = asyncio.create_task(storage.write_points(_reading(1)))
+    await _until(lambda: server.tries == 1)
+    task.cancel()
+    await asyncio.wait({task})
+    assert task.cancelled()
+    if hold:
+        server.answer = 204
+        await _until(lambda: storage._retry_task is None)
+        assert server.stored == ["m v=1i 1"]
+    assert storage.write_stats["successful"] == (1 if hold else 0)
+    assert storage.write_stats["failed"] == (0 if hold else 1)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_stores_a_long_backlog_over_a_slow_network(
+    server, storage, monkeypatch
+):
+    """600 cycles at 20 ms a request: one request each would take 12 s of the 3 there are."""
+    monkeypatch.setattr(influxdb, "RETRY_DELAY", 3600)
+    server.answer = 503
+    for second in range(600):
+        await storage.write_points(_reading(second))
+    server.answer, server.delay = 204, 0.02
+    await storage._finish_held()
+    assert server.stored == [f"m v={s}i {s}" for s in range(600)]
+    assert storage.write_stats == {"successful": 600, "failed": 0, "pending": 0}
+
+
+@pytest.mark.asyncio
+async def test_shutdown_tries_afresh_when_the_last_try_hangs(server, storage):
+    server.answer = None
+    await storage.write_points(_reading(1))
+    await _until(lambda: server.tries == 2)
+    server.answer = 204
+    await storage._finish_held()
+    assert server.stored == ["m v=1i 1"]
+
+
+@pytest.mark.asyncio
+async def test_held_counts_the_write_being_tried(server, storage):
+    server.answer = None
+    await storage.write_points(_reading(1))
+    await _until(lambda: server.tries == 2)
+    await storage.write_points(_reading(2))
+    assert storage.write_stats["pending"] == 2
+
+
+@pytest.mark.asyncio
+async def test_no_recovery_is_logged_when_everything_expired(server, storage, caplog):
+    """The network is gone: no new reading comes, and the held ones grow too old."""
+    caplog.set_level(logging.INFO)
+    storage.held.max_seconds = 0.1
+    server.answer = 503
+    await storage.write_points(_reading(1))
+    await _until(lambda: storage._retry_task is None)
+    assert "takes writes again" not in caplog.text.replace("until InfluxDB takes", "")
+    assert "without InfluxDB: 1 points lost" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_each_reason_is_logged_once(server, storage, caplog):
+    """InfluxDB is back but refuses the token: the operator has to learn that."""
+    server.answer = 503
+    await storage.write_points(_reading(1))
+    server.answer = 401
+    await asyncio.sleep(0.3)
+    messages = [r.getMessage() for r in caplog.records]
+    assert len([m for m in messages if "401 Unauthorized" in m]) == 1
+    assert len([m for m in messages if "Holding" in m]) == 1
+
+
+@pytest.mark.asyncio
+async def test_what_is_lost_while_catching_up_is_logged(
+    server, storage, caplog, monkeypatch
+):
+    monkeypatch.setattr(influxdb, "RETRY_LOG_INTERVAL", 0.05)
+    monkeypatch.setattr(influxdb, "BATCH_BYTES", 1)
+    storage.held.max_bytes = 5 * (held_writes._OVERHEAD + 10)
+    server.answer = 503
+    for second in range(20):
+        await storage.write_points(_reading(second))
+    server.answer, server.delay = 204, 0.05
+    await _until(lambda: storage._retry_task is None)
+    assert "InfluxDB outage" in caplog.text and "15 lost" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_short_token_in_a_malformed_answer_is_not_logged(
+    server, storage, caplog
+):
+    storage.token = "short-tok-12"
+    server.raw = b"HTTP/1.1 502 Bad\r\nAuthorization : Token short-tok-12\r\n\r\n"
+    await storage.write_points(_reading(1))
+    assert "InfluxDB did not answer a write" in caplog.text
+    assert "short-tok-12" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_is_not_valid_text_costs_only_its_own_point(server, storage):
+    server.answer = 503
+    await storage.write_points(_reading(1))
+    broken = Point("m").tag("device_name", "Lamp \ud83d").field("v", 1).time(2, "s")
+    assert await storage.write_points([broken, *_reading(3)]) is False
+    assert storage.write_stats == {"successful": 0, "failed": 1, "pending": 2}
 
 
 @pytest.mark.asyncio

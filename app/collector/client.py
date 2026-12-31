@@ -916,6 +916,7 @@ class SenseCollector:
         (Sense sends both a 'device_states' message with a `states` list and a
         'device_states_changed' message with a `device_states` list — same per-item shape)."""
         timestamp = int(datetime.now(UTC).timestamp())
+        usable: list[tuple[str, str, str]] = []
         for state in states:
             if not isinstance(state, dict):
                 api_logger.warning("Expected state to be a dict, got %s", type(state))
@@ -937,18 +938,14 @@ class SenseCollector:
                     "Queue full, skipping device fetch for %s", device_id
                 )
 
-            try:
-                await self.influxdb_storage.persist_device_state(
-                    monitor_id=self.monitor_id,
-                    device_id=device_id,
-                    mode=mode,
-                    device_state=device_state,
-                    timestamp=timestamp,
-                )
-            except MALFORMED_PAYLOAD as e:
-                api_logger.error(
-                    "Error persisting device state for %s: %s", device_id, e
-                )
+            usable.append((device_id, mode, device_state))
+
+        try:
+            await self.influxdb_storage.persist_device_states(
+                monitor_id=self.monitor_id, states=usable, timestamp=timestamp
+            )
+        except MALFORMED_PAYLOAD as e:
+            api_logger.error("Error persisting device states: %s", e)
 
     async def handle_device_state_change(self, payload: dict[str, Any]) -> None:
         """Handle 'device_states_changed' messages (payload key: device_states)."""

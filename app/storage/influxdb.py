@@ -18,7 +18,7 @@ from influxdb_client.client.write_api_async import WriteApiAsync
 
 from app.core import config
 from app.core.privacy import hide_tokens
-from app.storage.held_writes import HeldWrites
+from app.storage.held_writes import HeldWrite, HeldWrites
 from app.utils.logging import storage_logger
 
 # Expected failures when turning an untrusted payload into points: a missing or renamed key,
@@ -41,6 +41,8 @@ FIRST_TRY_LIMIT = 5
 RETRY_DELAY = 1
 RETRY_DELAY_CAP = 10
 RETRY_LOG_INTERVAL = 60
+# About how much of what is held goes into one request.
+BATCH_BYTES = 1024**2
 # Seconds shutdown spends on storing what is held; Docker kills the container after 10.
 CLOSE_LIMIT = 3
 
@@ -248,6 +250,9 @@ class InfluxDBStorage:
         )
         self._retry_task: asyncio.Task[None] | None = None
         self._closing = asyncio.Event()
+        # What the current outage has been logged for; empty when there is none.
+        self._outage_reasons: set[int | str] = set()
+        self._failed_before_outage = 0
 
     async def connect(self) -> None:
         """Open the asyncio-native InfluxDB connection and start the queue processor.
@@ -318,12 +323,12 @@ class InfluxDBStorage:
             return False
 
         # A value line protocol cannot carry (a dict or list where Sense should send a
-        # number) raises while the client serialises the batch, which would lose every point
+        # number, a name that is not valid text) raises while the client serialises the batch, which would lose every point
         # in it. Such a point is set aside alone.
         writable: list[Point] = []
         for point in points:
             try:
-                point.to_line_protocol()
+                point.to_line_protocol().encode()
             except (TypeError, ValueError, OverflowError) as e:
                 self.write_stats["failed"] += 1
                 storage_logger.error("Dropping one unwritable point: %s", e)
@@ -349,12 +354,18 @@ class InfluxDBStorage:
                     bucket=self.bucket, org=self.org, record=points
                 )
             self.write_stats["successful"] += len(points)
+        except asyncio.CancelledError:
+            # Shutdown or a reconnect: whether InfluxDB took the write is not known.
+            if can_hold:
+                self._hold(points)
+            else:
+                self.write_stats["failed"] += len(points)
+            raise
         except Exception as e:
             if not can_hold or not _worth_retrying(e):
                 self._count_failed_write(e, len(points))
                 return False
-            if self._retry_task is None:
-                self._start_holding(e)
+            self._log_outage(e)
             self._hold(points)
         return lost == 0
 
@@ -365,96 +376,145 @@ class InfluxDBStorage:
 
     def _count_failed_write(self, error: Exception, sent: int) -> None:
         """Count and log a write that is not tried again."""
+        dropped = sent
         if isinstance(error, InfluxDBError):
             dropped = self._dropped_count(error, sent)
-            self._log_write_error(error)
-        else:
-            dropped = sent
-            storage_logger.error("Error writing to InfluxDB: %s", error, exc_info=error)
         self.write_stats["failed"] += dropped
         self.write_stats["successful"] += sent - dropped
+        self._log_failure(error)
 
-    def _start_holding(self, error: Exception) -> None:
-        """Log why InfluxDB took no write, and start trying again."""
+    def _log_failure(self, error: Exception) -> None:
+        """Log why a write failed. A client error can quote a gateway's answer, and that the
+        request's Authorization header: the token is cut out, whatever its length."""
         if isinstance(error, InfluxDBError):
             self._log_write_error(error)
-        else:
+        elif isinstance(error, NO_ANSWER):
             storage_logger.error(
-                "InfluxDB did not answer a write: %s: %s", type(error).__name__, error
+                "InfluxDB did not answer a write: %s: %s",
+                type(error).__name__,
+                self._without_token(str(error))[:_REASON_LOGGED],
             )
-        storage_logger.warning(
-            "Holding new readings in memory until InfluxDB takes writes again, for up to "
-            "%s seconds or %s MB",
-            config.INFLUXDB_RETRY_MAX_SECONDS,
-            config.INFLUXDB_RETRY_MAX_MB,
-        )
-        self._retry_task = asyncio.create_task(
-            self._store_held(self.write_stats["failed"])
-        )
+        else:
+            storage_logger.error("Error writing to InfluxDB: %s", error, exc_info=error)
 
     def _hold(self, points: list[Point]) -> None:
+        """Keep points for _store_held(), and start it when it is not running."""
         self.held.add(points)
         self._count_held()
+        if self._retry_task is None:
+            self._retry_task = asyncio.create_task(self._store_held())
 
-    def _count_held(self) -> int:
-        """Bring the statistics up to date with what is held; how many points were dropped."""
-        dropped = self.held.pop_dropped()
-        self.write_stats["failed"] += dropped
+    def _count_held(self) -> None:
+        """Bring the statistics up to date with what is held and what was dropped."""
+        self.write_stats["failed"] += self.held.pop_dropped()
         self.write_stats["pending"] = self.held.points
-        return dropped
 
-    async def _store_held(self, failed_before: int) -> None:
+    def _log_outage(self, error: Exception) -> None:
+        """Say once per outage that readings are held, and each reason for it once."""
+        reason = _status(error) or type(error).__name__
+        if reason in self._outage_reasons:
+            return
+        self._log_failure(error)
+        if not self._outage_reasons:
+            storage_logger.warning(
+                "Holding new readings in memory until InfluxDB takes writes again, for up "
+                "to %s seconds or %s MB",
+                config.INFLUXDB_RETRY_MAX_SECONDS,
+                config.INFLUXDB_RETRY_MAX_MB,
+            )
+            self._failed_before_outage = self.write_stats["failed"]
+        self._outage_reasons.add(reason)
+
+    async def _store_held(self) -> None:
         """Write what is held, oldest first, waiting between tries while InfluxDB takes no
-        writes. Ends when nothing is held; new writes then go straight to InfluxDB again.
-        `failed_before` is the failed count when the outage began."""
+        writes. Ends when nothing is held; new writes then go straight to InfluxDB again."""
         started = last_logged = time.monotonic()
         delay = RETRY_DELAY
         stored = 0
+        one_by_one = 0
         try:
             await self._pause(delay)
-            while self.write_api is not None and (write := self.held.take()):
+            while self.write_api is not None and (
+                batch := self.held.take(0 if one_by_one else BATCH_BYTES)
+            ):
+                points = sum(write.points for write in batch)
                 try:
-                    await self.write_api.write(
-                        bucket=self.bucket,
-                        org=self.org,
-                        record=write.lines,
-                        write_precision=write.precision,
-                    )
+                    await self._write_held(batch)
                 except asyncio.CancelledError:
-                    self.held.put_back(write)
+                    self.held.put_back()
                     raise
                 except Exception as e:
-                    if not _worth_retrying(e):
-                        self._count_failed_write(e, write.points)
-                        continue
-                    self.held.put_back(write)
-                    self._count_held()
-                    if self._closing.is_set():
-                        return
-                    if time.monotonic() - last_logged >= RETRY_LOG_INTERVAL:
-                        last_logged = time.monotonic()
-                        storage_logger.warning(
-                            "InfluxDB takes no writes since %.0fs: %s points held, %s lost",
-                            last_logged - started,
-                            self.held.points,
-                            self.write_stats["failed"] - failed_before,
-                        )
-                    await self._pause(delay)
-                    delay = min(delay * 2, RETRY_DELAY_CAP)
+                    if _worth_retrying(e):
+                        self.held.put_back()
+                        self._count_held()
+                        self._log_outage(e)
+                        if self._closing.is_set():
+                            return
+                        await self._pause(delay)
+                        delay = min(delay * 2, RETRY_DELAY_CAP)
+                    elif len(batch) > 1:
+                        # One refused cycle must not cost the others: find it.
+                        self.held.put_back()
+                        one_by_one = len(batch)
+                    else:
+                        self.held.settle()
+                        self._count_failed_write(e, points)
+                        one_by_one = max(0, one_by_one - 1)
                 else:
+                    self.held.settle()
+                    self.write_stats["successful"] += points
+                    stored += points
                     delay = RETRY_DELAY
-                    stored += write.points
-                    self.write_stats["successful"] += write.points
-                    self._count_held()
+                    one_by_one = max(0, one_by_one - 1)
+                self._count_held()
+                if time.monotonic() - last_logged >= RETRY_LOG_INTERVAL:
+                    last_logged = time.monotonic()
+                    storage_logger.warning(
+                        "InfluxDB outage, %.0fs so far: %s points held, %s stored, %s lost",
+                        last_logged - started,
+                        self.held.points,
+                        stored,
+                        self.write_stats["failed"] - self._failed_before_outage,
+                    )
             self._count_held()
-            storage_logger.info(
-                "InfluxDB takes writes again after %.0fs: %s held points stored, %s lost",
-                time.monotonic() - started,
-                stored,
-                self.write_stats["failed"] - failed_before,
-            )
+            self._log_outage_end(time.monotonic() - started, stored)
         finally:
             self._retry_task = None
+
+    async def _write_held(self, batch: list[HeldWrite]) -> None:
+        """Send held writes as one request per time precision, each in order."""
+        lines: dict[str, list[bytes]] = {}
+        for write in batch:
+            lines.setdefault(write.precision, []).append(write.lines)
+        for precision, group in lines.items():
+            if self.write_api is not None:
+                await self.write_api.write(
+                    bucket=self.bucket,
+                    org=self.org,
+                    record=b"\n".join(group),
+                    write_precision=precision,
+                )
+
+    def _log_outage_end(self, seconds: float, stored: int) -> None:
+        """Say how an outage that was logged ended. Everything held can also have passed the
+        limits, which says nothing about InfluxDB."""
+        if not self._outage_reasons:
+            return
+        self._outage_reasons.clear()
+        lost = self.write_stats["failed"] - self._failed_before_outage
+        if stored:
+            storage_logger.info(
+                "InfluxDB takes writes again after %.0fs: %s held points stored, %s lost",
+                seconds,
+                stored,
+                lost,
+            )
+        else:
+            storage_logger.warning(
+                "Nothing is held any more after %.0fs without InfluxDB: %s points lost",
+                seconds,
+                lost,
+            )
 
     async def _pause(self, seconds: float) -> None:
         """Sleep, cut short by shutdown."""
@@ -462,19 +522,25 @@ class InfluxDBStorage:
             await asyncio.wait_for(self._closing.wait(), timeout=seconds)
 
     async def _finish_held(self) -> None:
-        """Shutdown: one more try at what is held, then give it up."""
+        """Shutdown: a fresh try at what is held, then give up the rest."""
         self._closing.set()
-        if (task := self._retry_task) is not None:
+        # The try in flight can be one InfluxDB will never answer.
+        if self._retry_task is not None:
+            await self._stop(self._retry_task)
+        if self.held.points:
+            task = self._retry_task = asyncio.create_task(self._store_held())
             await asyncio.wait({task}, timeout=CLOSE_LIMIT)
-            if not task.done():
-                task.cancel()
-                await asyncio.wait({task})
+            await self._stop(task)
+        lost = self.held.points
         self.held.drop_all()
-        if lost := self._count_held():
-            storage_logger.error(
-                "Shutting down while InfluxDB takes no writes: %s held points lost",
-                lost,
-            )
+        self._count_held()
+        if lost:
+            storage_logger.error("Shut down with %s held points not stored", lost)
+
+    @staticmethod
+    async def _stop(task: asyncio.Task[None]) -> None:
+        task.cancel()
+        await asyncio.wait({task})
 
     @staticmethod
     def _dropped_count(error: InfluxDBError, sent: int) -> int:
@@ -502,11 +568,17 @@ class InfluxDBStorage:
             return None
         if not isinstance(reason, str):
             return None
+        # cut last: a slice can part a token from its scheme, or a quote from its end
+        return _QUOTED_LINE.sub(r"\1a line", self._without_token(reason))[
+            :_REASON_LOGGED
+        ]
+
+    def _without_token(self, text: str) -> str:
+        """`text` without this collector's InfluxDB token or any other."""
         # HTTP strips the header's outer spaces, so an echo of the token has none
         if token := self.token.strip():
-            reason = reason.replace(token, "[REDACTED]")
-        # cut last: a slice can part a token from its scheme, or a quote from its end
-        return _QUOTED_LINE.sub(r"\1a line", hide_tokens(reason))[:_REASON_LOGGED]
+            text = text.replace(token, "[REDACTED]")
+        return hide_tokens(text)
 
     def _log_write_error(self, error: InfluxDBError) -> None:
         """Log an InfluxDB write failure with actionable guidance (auth/bucket)."""
@@ -756,7 +828,8 @@ class InfluxDBStorage:
         """Persist device details and usage data.
 
         False only when the detail point was refused, so the caller can fetch again rather
-        than cache a detail InfluxDB never received. A payload that cannot be
+        than cache a detail InfluxDB never received. A detail held during an outage is True:
+        it is stored when InfluxDB is back, and fetching it again would double it. A payload that cannot be
         written at all is True: fetching it again would only spend the API's rate limit.
         """
         try:
@@ -1148,24 +1221,22 @@ class InfluxDBStorage:
             points.append(event_point().field("user_version", version))
         await self.write_points(points)
 
-    async def persist_device_state(
-        self,
-        monitor_id: str,
-        device_id: str,
-        mode: str,
-        device_state: str,
-        timestamp: int,
+    async def persist_device_states(
+        self, monitor_id: str, states: list[tuple[str, str, str]], timestamp: int
     ) -> None:
-        """Persist device state event."""
-        device_state_point = (
-            Point(config.MEASUREMENT_DEVICE_STATE)
-            .tag("monitor_id", monitor_id)
-            .tag("device_id", device_id)
-            .field("mode", mode)
-            .field("state", device_state)
-            .time(timestamp, write_precision="s")
+        """Persist the device states of one message, each a device id, mode and state, as one
+        write: the WebSocket reader waits for it."""
+        await self.write_points(
+            [
+                Point(config.MEASUREMENT_DEVICE_STATE)
+                .tag("monitor_id", monitor_id)
+                .tag("device_id", device_id)
+                .field("mode", mode)
+                .field("state", device_state)
+                .time(timestamp, write_precision="s")
+                for device_id, mode, device_state in states
+            ]
         )
-        await self.write_points([device_state_point])
 
     async def persist_monitor_status(
         self, monitor_id: str, monitor_status: dict[str, Any]

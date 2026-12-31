@@ -26,7 +26,10 @@ class HeldWrite:
 
 
 class HeldWrites:
-    """Oldest first. Past either limit the oldest writes are dropped and counted."""
+    """Oldest first. Past either limit the oldest writes are dropped and counted.
+
+    `points` and `size` include the writes taken and not yet settled.
+    """
 
     def __init__(self, max_seconds: float, max_bytes: int) -> None:
         self.max_seconds = max_seconds
@@ -34,6 +37,7 @@ class HeldWrites:
         self.points = 0
         self.size = 0
         self._writes: deque[HeldWrite] = deque()
+        self._taken: list[HeldWrite] = []
         self._dropped = 0
 
     def add(self, points: Iterable[Point]) -> None:
@@ -45,24 +49,32 @@ class HeldWrites:
             )
         now = time.monotonic()
         for precision, group in lines.items():
-            text = "\n".join(group).encode()
-            self._writes.append(HeldWrite(text, precision, len(group), now))
-            self._count(self._writes[-1], 1)
+            write = HeldWrite("\n".join(group).encode(), precision, len(group), now)
+            self._writes.append(write)
+            self.points += write.points
+            self.size += write.size
         self._trim()
 
-    def take(self) -> HeldWrite | None:
-        """Remove and return the oldest write still within the limits."""
+    def take(self, max_bytes: int) -> list[HeldWrite]:
+        """The oldest writes, at least one and up to about `max_bytes`; empty when nothing is
+        held. Follow it with settle() or put_back()."""
         self._trim()
-        if not self._writes:
-            return None
-        write = self._writes.popleft()
-        self._count(write, -1)
-        return write
+        size = 0
+        while self._writes and (not self._taken or size < max_bytes):
+            self._taken.append(self._writes.popleft())
+            size += self._taken[-1].size
+        return list(self._taken)
 
-    def put_back(self, write: HeldWrite) -> None:
-        """Return a taken write to its place, the oldest."""
-        self._writes.appendleft(write)
-        self._count(write, 1)
+    def settle(self) -> None:
+        """What was taken is dealt with: let it go."""
+        for write in self._taken:
+            self._forget(write)
+        self._taken = []
+
+    def put_back(self) -> None:
+        """Return what was taken to its place, the oldest."""
+        self._writes.extendleft(reversed(self._taken))
+        self._taken = []
         self._trim()
 
     def drop_all(self) -> None:
@@ -75,13 +87,13 @@ class HeldWrites:
         dropped, self._dropped = self._dropped, 0
         return dropped
 
-    def _count(self, write: HeldWrite, sign: int) -> None:
-        self.points += sign * write.points
-        self.size += sign * write.size
+    def _forget(self, write: HeldWrite) -> None:
+        self.points -= write.points
+        self.size -= write.size
 
     def _drop_oldest(self) -> None:
         write = self._writes.popleft()
-        self._count(write, -1)
+        self._forget(write)
         self._dropped += write.points
 
     def _trim(self) -> None:
