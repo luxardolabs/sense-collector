@@ -1018,3 +1018,36 @@ async def test_an_unusable_event_time_leaves_no_event_queued(influxdb_params, ba
     )
     await storage.process_queued_timeline_events("d", "Fridge", "fridge")
     assert "d" not in storage.timeline_event_queue
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        (7, "user_version=7i"),
+        (7.0, "user_version=7i"),
+        ("", None),
+        (None, None),
+        ("7a", None),
+        (True, None),
+        (7.5, None),
+        (2**63, None),
+        ({"nested": 1}, None),
+    ],
+)
+async def test_a_data_change_version_is_an_integer_or_left_out(
+    influxdb_params, version, expected
+):
+    """Buckets hold user_version as an integer: any other type is refused and takes the
+    whole event with it."""
+    storage = InfluxDBStorage(influxdb_params)
+    storage.write_points = AsyncMock()
+
+    await storage.persist_data_change_event("m", "ac", version, "g1", None, 1)
+
+    line = storage.write_points.call_args[0][0][0].to_line_protocol()
+    assert 'guid="g1"' in line
+    if expected is None:
+        assert "user_version" not in line
+    else:
+        assert re.search(rf"[ ,]{expected}[ ,]", line)

@@ -240,3 +240,31 @@ async def test_a_timeline_event_is_accepted_whole(
         isinstance(r["_time"], datetime) and int(r["_time"].timestamp()) == epoch
         for r in rows
     )
+
+
+@pytest.mark.asyncio
+async def test_a_data_change_without_a_version_is_accepted(
+    influx_params: dict[str, str],
+) -> None:
+    """Sense omits the version when a monitor comes back online; the event is stored
+    beside the numbered ones."""
+    monitor_id = f"live-{uuid.uuid4().hex[:12]}"
+    now = int(time.time()) - 5
+    storage = InfluxDBStorage(influx_params)
+    await storage.connect()
+    try:
+        await storage.persist_data_change_event(monitor_id, "ac", 7, "g1", None, now)
+        await storage.persist_data_change_event(
+            monitor_id, "ac", "", "g2", None, now + 1
+        )
+    finally:
+        await storage.close()
+
+    assert storage.write_stats == {"successful": 2, "failed": 0, "pending": 0}
+    rows = await _query(
+        influx_params,
+        f'from(bucket: "{influx_params["bucket"]}") |> range(start: -1h) '
+        f'|> filter(fn: (r) => r.monitor_id == "{monitor_id}")',
+    )
+    assert {r["_value"] for r in rows if r["_field"] == "guid"} == {"g1", "g2"}
+    assert [r["_value"] for r in rows if r["_field"] == "user_version"] == [7]

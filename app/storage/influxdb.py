@@ -62,6 +62,16 @@ def _whole(value: Any) -> Any:
     return value
 
 
+def _version_number(value: Any) -> int | None:
+    """A version as an int, the type buckets hold it in, or None when it is not a whole
+    number within int64. Sense leaves the version out of some data changes: the field is
+    then left out too, because InfluxDB refuses the event over a field of another type."""
+    number = _whole(value)
+    if isinstance(number, bool) or not isinstance(number, int):
+        return None
+    return number if -(2**63) <= number < 2**63 else None
+
+
 def _yearly_cost(value: Any) -> float | None:
     """Sense's yearly_cost (cents) in the unit every device's field carries: a float
     divided by YEARLY_COST_DIVISOR. A numeric string is converted too. None when it is no
@@ -954,9 +964,12 @@ class InfluxDBStorage:
             Point(config.MEASUREMENT_DATA_CHANGE)
             .tag("monitor_id", monitor_id)
             .tag("device_id", device_id)
-            .field("user_version", user_version)
             .field("guid", guid)
         )
+
+        version = _version_number(user_version)
+        if version is not None:
+            data_change_point.field("user_version", version)
 
         if epoch_timestamp:
             data_change_point.field("json_timestamp", epoch_timestamp)
