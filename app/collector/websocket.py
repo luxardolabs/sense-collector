@@ -15,17 +15,16 @@ from app.core import config
 from app.utils.file_validator import FilePathValidator, private_file
 from app.utils.logging import api_logger
 
+# Seconds before another try when the power updates could not be renewed: with the longest
+# WS_RENEW_INTERVAL one more try still fits before Sense stops them.
+RENEW_RETRY = 30
 
-def _text(msg: str | bytes) -> str:
-    """A frame as text: the server may frame it as bytes."""
-    return msg.decode("utf-8") if isinstance(msg, bytes) else msg
 
-
-def _is_power_update(msg: str) -> bool:
+def _is_power_update(msg: str | bytes) -> bool:
     """Whether a frame is a realtime power update."""
     try:
         data = json.loads(msg)
-    except json.JSONDecodeError:
+    except ValueError:
         return False
     return isinstance(data, dict) and data.get("type") == "realtime_update"
 
@@ -55,14 +54,14 @@ class WebSocketHandler:
         self.ws: ClientConnection | None = None
         # When the last realtime power update arrived. No other frame counts: Sense stops the
         # power updates 15 minutes into a connection and goes on sending timeline events.
-        self.last_power_time = time.time()
-        self.connection_start_time = time.time()
+        self.last_power_time = time.monotonic()
+        self.connection_start_time = time.monotonic()
         self.reconnect_count = 0
         self.auth_failures = 0
         self.is_shutting_down = False
 
     async def _open_socket(self) -> ClientConnection:
-        """One more connection to the realtime feed."""
+        """Open one connection to the realtime feed."""
         return await websockets.connect(
             self.ws_url,
             additional_headers=self.headers,
@@ -77,8 +76,8 @@ class WebSocketHandler:
         """Establish WebSocket connection with proper error handling."""
         try:
             self.ws = await self._open_socket()
-            self.connection_start_time = time.time()
-            self.last_power_time = time.time()
+            self.connection_start_time = time.monotonic()
+            self.last_power_time = time.monotonic()
             api_logger.info(
                 "WebSocket connected successfully (attempt #%s)",
                 self.reconnect_count + 1,
@@ -140,7 +139,7 @@ class WebSocketHandler:
             # Process the data
             await self.process_data_callback(data)
             if data.get("type") == "realtime_update":
-                self.last_power_time = time.time()
+                self.last_power_time = time.monotonic()
 
             # Check if this is a disconnection message from Sense
             if (
@@ -180,65 +179,54 @@ class WebSocketHandler:
         except (OSError, TypeError, ValueError) as e:
             api_logger.error("Failed to write received data to file: %s", e)
 
-    async def _replace_connection(self) -> bool:
-        """Move to a new connection while the current one still delivers.
+    async def _renew_power_updates(self) -> bool:
+        """Make Sense send this monitor's power updates for another 15 minutes.
 
-        Sense stops the power updates 15 minutes into a connection. The current one is
-        closed only once a power update has arrived on the new one, so no reading is lost.
-        Both may deliver the same reading: it has the same timestamp and is stored once.
-        Returns False when the new one fails, and run() then reconnects the ordinary way.
+        Sense counts the 15 minutes per monitor, from its latest connection, so a second
+        connection restarts them for the one the collector reads. It is held only until its
+        first power update, and what it receives is ignored: the reader misses nothing and
+        nothing is stored twice.
         """
-        old, new = self.ws, None
-        age = time.time() - self.connection_start_time
         try:
             async with asyncio.timeout(config.WS_HEARTBEAT_TIMEOUT):
-                new = await self._open_socket()
-                async for msg in new:
-                    text = _text(msg)
-                    if not await self.handle_message(text):
-                        return False
-                    if _is_power_update(text):
-                        self.ws, new = new, None
-                        break
-                else:
-                    return False
+                ws = await self._open_socket()
+                try:
+                    async for msg in ws:
+                        if _is_power_update(msg):
+                            return True
+                finally:
+                    with contextlib.suppress(OSError, WebSocketException):
+                        await ws.close()
+            api_logger.warning("Could not renew the power updates: closed by Sense")
+        except InvalidStatus as e:
+            status = e.response.status_code
+            api_logger.warning("Could not renew the power updates: HTTP %s", status)
+            if status in (401, 403):
+                await self._refresh_credentials()
         except (OSError, WebSocketException, TimeoutError) as e:
+            # The error can quote the URL, which holds the token: its type is enough.
             api_logger.warning(
-                "The new connection failed (%s: %s), reconnecting...",
-                type(e).__name__,
-                e,
+                "Could not renew the power updates: %s", type(e).__name__
             )
-            return False
-        finally:
-            if new is not None:
-                await self._close_quietly(new)
+        return False
 
-        self.connection_start_time = time.time()
-        self.reconnect_count += 1
-        api_logger.info("Moved to a new connection after %.1fm", age / 60)
-        if old is not None:
-            await self._close_quietly(old)
-        return True
-
-    @staticmethod
-    async def _close_quietly(ws: ClientConnection) -> None:
-        # swallowed-exceptions: best-effort close of a connection already given up.
-        with contextlib.suppress(OSError, WebSocketException):
-            await ws.close()
+    async def _keep_power_updates_coming(self) -> None:
+        """Renew the power updates for as long as the connection lasts. A failure costs
+        nothing yet: the updates run on, and monitor_connection_health() reconnects if they
+        do stop."""
+        while True:
+            await asyncio.sleep(config.WS_RENEW_INTERVAL)
+            while not await self._renew_power_updates():
+                await asyncio.sleep(RENEW_RETRY)
+            api_logger.info("Renewed the power updates for another 15 minutes")
 
     async def monitor_connection_health(self) -> bool:
         """Monitor connection health and trigger reconnection if needed."""
         while not self.is_shutting_down:
             try:
-                current_time = time.time()
+                current_time = time.monotonic()
                 since_power = current_time - self.last_power_time
                 connection_duration = current_time - self.connection_start_time
-
-                if (
-                    connection_duration >= config.WS_RECONNECT_INTERVAL
-                    and not await self._replace_connection()
-                ):
-                    return False
 
                 # Check if we haven't received a power update in a while
                 if since_power > config.WS_HEARTBEAT_TIMEOUT:
@@ -279,6 +267,7 @@ class WebSocketHandler:
         while not self.is_shutting_down:
             message_task: asyncio.Task[bool] | None = None
             health_task: asyncio.Task[bool] | None = None
+            renew_task: asyncio.Task[None] | None = None
             try:
                 connected = await self.connect()
                 if not connected and self.auth_failures:
@@ -292,6 +281,7 @@ class WebSocketHandler:
 
                     message_task = asyncio.create_task(self._handle_messages())
                     health_task = asyncio.create_task(self.monitor_connection_health())
+                    renew_task = asyncio.create_task(self._keep_power_updates_coming())
 
                     # Wait for either task to complete
                     done, _ = await asyncio.wait(
@@ -335,7 +325,7 @@ class WebSocketHandler:
                 # Always cancel + await the child tasks so they never leak, including on the
                 # cancel path.
                 cleanup_tasks = [
-                    t for t in (message_task, health_task) if t is not None
+                    t for t in (message_task, health_task, renew_task) if t is not None
                 ]
                 for t in cleanup_tasks:
                     if not t.done():
@@ -359,18 +349,17 @@ class WebSocketHandler:
 
     async def _handle_messages(self) -> bool:
         """Handle incoming WebSocket messages."""
-        ws = None
-        try:
-            # Ends when the connection it reads is still the current one: a connection that
-            # was replaced hands over to its successor.
-            while self.ws is not None and self.ws is not ws:
-                ws = self.ws
-                async for msg in ws:
-                    if not await self.handle_message(_text(msg)):
-                        return False
+        if not self.ws:
+            return False
 
-                    if self.is_shutting_down:
-                        return False
+        try:
+            async for msg in self.ws:
+                msg_str = msg.decode("utf-8") if isinstance(msg, bytes) else msg
+                if not await self.handle_message(msg_str):
+                    return False
+
+                if self.is_shutting_down:
+                    return False
 
         except WebSocketException as e:
             api_logger.error("WebSocket error: %s", e)

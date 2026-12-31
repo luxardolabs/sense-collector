@@ -257,10 +257,11 @@ WS_HEARTBEAT_TIMEOUT = get_env_int(
 WS_CLOSE_TIMEOUT = get_env_float(
     "SENSE_COLLECTOR_WS_CLOSE_TIMEOUT", 2.0, min_val=0.5, max_val=10.0
 )
-# Do not remove: Sense silently stops the power updates 15 minutes into every connection and
-# leaves it open. Replacing the connection before that is the only way to keep every reading.
-WS_RECONNECT_INTERVAL = get_env_int(
-    "SENSE_COLLECTOR_WS_RECONNECT_INTERVAL", 600, min_val=60, max_val=870
+# Do not remove: Sense silently stops a monitor's power updates 15 minutes after the latest
+# connection to it opened, and leaves every connection up. A short second connection this often
+# restarts those 15 minutes; without it, readings are lost every quarter of an hour.
+WS_RENEW_INTERVAL = get_env_int(
+    "SENSE_COLLECTOR_WS_RENEW_INTERVAL", 600, min_val=60, max_val=780
 )
 WS_RECONNECT_DELAY_INITIAL = get_env_int(
     "SENSE_COLLECTOR_WS_RECONNECT_DELAY_INITIAL", 5, min_val=1, max_val=60
@@ -523,7 +524,7 @@ def describe_settings() -> dict[str, str]:
         "SENSE_COLLECTOR_CLIENT_VERSION": API_CLIENT_VERSION,
         "SENSE_COLLECTOR_WS_HEARTBEAT_INTERVAL": str(WS_HEARTBEAT_INTERVAL),
         "SENSE_COLLECTOR_WS_HEARTBEAT_TIMEOUT": str(WS_HEARTBEAT_TIMEOUT),
-        "SENSE_COLLECTOR_WS_RECONNECT_INTERVAL": str(WS_RECONNECT_INTERVAL),
+        "SENSE_COLLECTOR_WS_RENEW_INTERVAL": str(WS_RENEW_INTERVAL),
         "SENSE_COLLECTOR_DEVICE_CACHE_EXPIRY_SECONDS": str(DEVICE_CACHE_EXPIRY_SECONDS),
         "SENSE_COLLECTOR_DEVICE_MAX_CONCURRENT_LOOKUPS": str(
             DEVICE_MAX_CONCURRENT_LOOKUPS

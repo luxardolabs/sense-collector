@@ -1,3 +1,4 @@
-# A new connection every 10 minutes, with no gap
+# No more gap every 15 minutes
 
-- The log says `Moved to a new connection after 10.0m` every 10 minutes. That is normal, and two connections are open for about a second. An env file that still sets `SENSE_COLLECTOR_WS_RECONNECT_INTERVAL` has an effect again: 840, the value earlier templates carried, works.
+- The log says `Renewed the power updates for another 15 minutes` every 10 minutes. That is normal: a second connection to Sense is open for about a second.
+- `SENSE_COLLECTOR_WS_RECONNECT_INTERVAL`, which earlier templates carried, has no effect. The setting is `SENSE_COLLECTOR_WS_RENEW_INTERVAL`, 600 by default.
