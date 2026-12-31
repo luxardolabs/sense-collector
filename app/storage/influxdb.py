@@ -37,9 +37,11 @@ class NotInfluxDBError(ConnectionError):
 # What says InfluxDB is not there, or not ready, whatever the write holds.
 NO_ANSWER = (OSError, TimeoutError, aiohttp.ClientError)
 NOT_WRITTEN = (InfluxDBError, *NO_ANSWER)
-# Answers below 500 that later writes can get past: a token, organization or bucket that is
-# still being restored, a slow server, a rate limit. The others refuse the data itself.
-_RETRY_STATUS = frozenset({401, 403, 404, 408, 429})
+# The answers that refuse the data itself. Later writes can get past any other: a token,
+# organization or bucket still being restored, a rate limit, a gateway's page.
+_REFUSED_STATUS = frozenset({400, 413, 422})
+# The answers of a server or a gateway that gave up waiting.
+_TIMEOUT_STATUS = frozenset({408, 504})
 # Seconds a cycle's own write may take before it is held: the WebSocket reader waits for it,
 # and 30 seconds without a power update make the collector reconnect to Sense.
 FIRST_TRY_LIMIT = 3
@@ -74,7 +76,7 @@ def _worth_retrying(error: Exception) -> bool:
     if isinstance(error, NO_ANSWER):
         return True
     status = _status(error)
-    return status is not None and (status >= 500 or status in _RETRY_STATUS)
+    return status is not None and status not in _REFUSED_STATUS
 
 
 def _tag(value: Any) -> Any:
@@ -395,14 +397,16 @@ class InfluxDBStorage:
         """Never so long that the wait alone looks like a silent Sense."""
         return min(FIRST_TRY_LIMIT, config.WS_HEARTBEAT_TIMEOUT / 2)
 
-    def _count_failed_write(self, error: Exception, sent: int) -> None:
-        """Count and log a write that is not tried again."""
+    def _count_failed_write(self, error: Exception, sent: int) -> int:
+        """Count and log a write that is not tried again; how many points it stored all the
+        same."""
         dropped = sent
         if isinstance(error, InfluxDBError):
             dropped = self._dropped_count(error, sent)
         self.write_stats["failed"] += dropped
         self.write_stats["successful"] += sent - dropped
         self._log_failure(error)
+        return sent - dropped
 
     def _log_failure(self, error: Exception) -> None:
         """Log why a write failed. A client error's own text is left out: it can quote a
@@ -462,7 +466,7 @@ class InfluxDBStorage:
                     raise
                 except NOT_WRITTEN as e:
                     if _worth_retrying(e):
-                        if isinstance(e, TimeoutError):
+                        if isinstance(e, TimeoutError) or _status(e) in _TIMEOUT_STATUS:
                             # It can be the size that InfluxDB is too slow for.
                             limit = half
                         self.held.put_back()
@@ -478,7 +482,7 @@ class InfluxDBStorage:
                         limit = half
                     else:
                         self.held.settle()
-                        self._count_failed_write(e, points)
+                        stored += self._count_failed_write(e, points)
                 except Exception:
                     self.held.settle()
                     self.write_stats["failed"] += points
@@ -1353,13 +1357,13 @@ class InfluxDBStorage:
                 break
             remaining_items.append(item)
 
-        if remaining_items:
-            storage_logger.info(
-                "Processing %s remaining queue items...", len(remaining_items)
-            )
-            await self._process_device_batch(remaining_items)
-
         try:
+            if remaining_items:
+                storage_logger.info(
+                    "Processing %s remaining queue items...", len(remaining_items)
+                )
+                await self._process_device_batch(remaining_items)
+
             # Timeline events still waiting for a device name: write them now, in ONE batch,
             # under the cached name where there is one and the device id where not.
             points: list[Point] = []
@@ -1373,7 +1377,7 @@ class InfluxDBStorage:
                 self.timeline_event_queue.clear()
             await self.write_points(points)
         finally:
-            # Even when a queued event could not be turned into a point.
+            # Even when a queued reading or event could not be turned into a point.
             await self._finish_held()
             await self._close_client()
             storage_logger.info("InfluxDB client closed")

@@ -28,6 +28,8 @@ class Server:
         self.answer: int | None = 204
         self.delay = 0.0
         self.raw: bytes | None = None
+        self.body = ""
+        self.largest = 2**24
         self.refuse_line = ""
         self.tries = 0
         self.stored: list[str] = []
@@ -59,6 +61,8 @@ class Server:
                 status = self.answer
                 if self.refuse_line and self.refuse_line in body:
                     status = 422
+                if length > self.largest:
+                    status = 504
                 if status is None:
                     await asyncio.sleep(3600)
                 await asyncio.sleep(self.delay)
@@ -71,7 +75,8 @@ class Server:
                     query = head.decode().split(" ")[1]
                     self.precisions.append(query.split("precision=")[1].split("&")[0])
                 writer.write(
-                    f"HTTP/1.1 {status} X\r\nContent-Length: 0\r\n\r\n".encode()
+                    f"HTTP/1.1 {status} X\r\nContent-Length: {len(self.body)}\r\n\r\n"
+                    f"{self.body}".encode()
                 )
                 await writer.drain()
         except asyncio.IncompleteReadError, ConnectionError:
@@ -556,3 +561,58 @@ async def test_a_try_that_times_out_is_made_smaller(server, storage, monkeypatch
     monkeypatch.setattr(storage.write_api, "write", slow_for_large)
     await _until(lambda: storage._retry_task is None)
     assert server.stored == [f"m v={s}i {s}" for s in range(100)]
+
+
+@pytest.mark.asyncio
+async def test_the_end_line_counts_what_a_partial_refusal_stored(
+    server, storage, caplog
+):
+    """InfluxDB stores a refused write's good points and names how many it dropped."""
+    caplog.set_level(logging.INFO)
+    server.answer = 503
+    await storage.write_points([*_reading(1), *_reading(2), *_reading(3)])
+    server.answer = 422
+    server.body = '{"message": "partial write: field type conflict dropped=1"}'
+    await _until(lambda: storage._retry_task is None)
+    assert storage.write_stats == {"successful": 2, "failed": 1, "pending": 0}
+    assert "2 held points stored, 1 lost" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_gateways_other_refusal_does_not_empty_what_is_held(server, storage):
+    """nginx answers 405 to a write that reaches a static maintenance page."""
+    server.answer = 405
+    for second in (1, 2):
+        assert await storage.write_points(_reading(second))
+    server.answer = 204
+    await _until(lambda: storage._retry_task is None)
+    assert server.stored == ["m v=1i 1", "m v=2i 2"]
+
+
+@pytest.mark.asyncio
+async def test_a_gateways_timeout_makes_the_next_try_smaller(server, storage):
+    server.answer = 503
+    for second in range(100):
+        await storage.write_points(_reading(second))
+    server.largest = 200
+    server.answer = 204
+    await _until(lambda: storage._retry_task is None)
+    assert server.stored == [f"m v={s}i {s}" for s in range(100)]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_stores_what_is_held_whatever_the_device_queue_holds(
+    server, storage, monkeypatch
+):
+    monkeypatch.setattr(influxdb, "RETRY_DELAY", 3600)
+    monkeypatch.setattr(config, "QUEUE_TIMEOUT", 0.01)
+    server.answer = 503
+    await storage.write_points(_reading(1))
+    server.answer = 204
+    storage.device_queue.queue.put_nowait(
+        {"device_id": ["odd"], "monitor_id": "1", "watts": 1.0, "timestamp": 1}
+    )
+    with pytest.raises(TypeError):
+        await storage.close()
+    assert server.stored == ["m v=1i 1"]
+    assert storage.client is None
