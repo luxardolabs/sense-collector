@@ -247,3 +247,15 @@ def test_http2_header_blocks_never_reach_the_log(
     out = capsys.readouterr().out
     assert "Encoded header block" not in out
     assert "hpack" not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "check the token has write access to bucket 'b' in org 'o'",
+        "Token renewal succeeded; token expires in 3600 seconds",
+        "token authentication failed",
+    ],
+)
+def test_prose_about_a_token_is_not_redacted(text):
+    assert redact({"message": text}) == {"message": text}

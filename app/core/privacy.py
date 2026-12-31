@@ -1,11 +1,14 @@
 """The collector's log redactor, passed to configure_logging(redact=...) in app.main.
 
-Two things must never reach a log line, whatever level or format is configured:
+Three things must never reach a log line, whatever level or format is configured:
 
 - The Sense access token. The realtime WebSocket URL carries it as `?access_token=...`
   (Sense reads it there), and the websockets library logs that request line at DEBUG.
   LOG_LEVEL=DEBUG or a LOG_MODULE_LEVELS override would otherwise print the live token. The
   REST calls send it as `Authorization: Bearer ...`, which an exception message can quote.
+- The InfluxDB token. Every write sends it as `Authorization: Token ...`, and a gateway's answer,
+  or the HTTP client's error about a malformed one, can quote that header. It is known by its
+  scheme word and a value of 16 characters or more, so "the token has write access" stays.
 - Control characters from remote data. Sense device names are user-editable; with
   LOG_FORMAT=text a newline in one forges a whole log line, and an ANSI escape drives the
   terminal reading `docker logs`. JSON itself escapes only the C0 range: DEL and the 8-bit C1
@@ -21,6 +24,8 @@ from typing import Any
 
 _TOKEN = re.compile(r"(access_token=)[^&\s\"'<>]+")
 _BEARER = re.compile(r"(\bbearer\s+)[^\s\"'<>,;}\]]+", re.IGNORECASE)
+# A URL in an error writes the space as %20 or `+`.
+_INFLUX = re.compile(r"(\btoken(?:\s|%20|\+)+)[^\s\"'<>,;}\]]{16,}", re.IGNORECASE)
 # C0, DEL and C1, plus the Unicode line and paragraph separators: str.splitlines() and many
 # log viewers break lines on U+2028/U+2029/NEL too, and U+009B is an 8-bit CSI. A lone
 # surrogate (valid in JSON, not in UTF-8) would make the whole line fail to encode and vanish.
@@ -36,15 +41,21 @@ def _escape(match: re.Match[str]) -> str:
     return f"\\x{ord(match.group()):02x}"
 
 
+def hide_tokens(text: str) -> str:
+    """`text` with the value of every access, bearer and InfluxDB token redacted."""
+    for pattern in (_TOKEN, _BEARER, _INFLUX):
+        text = pattern.sub(r"\1[REDACTED]", text)
+    return text
+
+
 def _clean(key: str, value: Any) -> Any:
     if not isinstance(value, str):
         return value
-    value = _TOKEN.sub(r"\1[REDACTED]", value)
-    value = _BEARER.sub(r"\1[REDACTED]", value)
+    value = hide_tokens(value)
     control = _CONTROL_IN_BLOCK if key in _MULTILINE else _CONTROL
     return control.sub(_escape, value)
 
 
 def redact(line: Mapping[str, Any]) -> dict[str, Any]:
-    """`line` with the access token removed and control characters escaped."""
+    """`line` with every token removed and control characters escaped."""
     return {key: _clean(key, value) for key, value in line.items()}

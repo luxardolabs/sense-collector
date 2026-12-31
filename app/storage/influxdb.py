@@ -16,6 +16,7 @@ from influxdb_client.client.influxdb_client_async import InfluxDBClientAsync
 from influxdb_client.client.write_api_async import WriteApiAsync
 
 from app.core import config
+from app.core.privacy import hide_tokens
 from app.utils.logging import storage_logger
 
 # Expected failures when turning an untrusted payload into points: a missing or renamed key,
@@ -26,12 +27,11 @@ MALFORMED_PAYLOAD = (KeyError, IndexError, TypeError, ValueError)
 # The above plus what an actual InfluxDB write can fail with.
 WRITE_ERRORS = (*MALFORMED_PAYLOAD, OSError, InfluxDBError)
 
-_DROPPED = re.compile(r"dropped=(\d+)")
+_DROPPED = re.compile(r"dropped=(\d{1,18})")
 
-# InfluxDB quotes the refused line, device names included, in a parse error. A quote the cut
-# below left open runs to the end.
+# InfluxDB quotes the refused line, device names included, in a parse error. Greedy to
+# the last quote, since a name can hold one, and to the end when none closes it.
 _QUOTED_LINE = re.compile(r"(unable to parse )'(?:.*'|.*)", re.DOTALL)
-_REASON_READ = 4096
 _REASON_LOGGED = 300
 
 
@@ -331,10 +331,11 @@ class InfluxDBStorage:
             return None
         if not isinstance(reason, str):
             return None
-        if self.token:
-            reason = reason.replace(self.token, "[REDACTED]")
-        reason = _QUOTED_LINE.sub(r"\1a line", reason[:_REASON_READ])
-        return reason[:_REASON_LOGGED]
+        # HTTP strips the header's outer spaces, so an echo of the token has none
+        if token := self.token.strip():
+            reason = reason.replace(token, "[REDACTED]")
+        # cut last: a slice can part a token from its scheme, or a quote from its end
+        return _QUOTED_LINE.sub(r"\1a line", hide_tokens(reason))[:_REASON_LOGGED]
 
     def _log_write_error(self, error: InfluxDBError) -> None:
         """Log an InfluxDB write failure with actionable guidance (auth/bucket)."""
