@@ -39,7 +39,9 @@ class WebSocketHandler:
         # captured at startup goes stale the moment the token expires.
         self.refresh_url = refresh_url
         self.ws: ClientConnection | None = None
-        self.last_message_time = time.time()
+        # When the last realtime power update arrived. No other frame counts: Sense stops the
+        # power updates 15 minutes into a connection and goes on sending timeline events.
+        self.last_power_time = time.time()
         self.connection_start_time = time.time()
         self.reconnect_count = 0
         self.auth_failures = 0
@@ -58,7 +60,7 @@ class WebSocketHandler:
                 close_timeout=config.WS_CLOSE_TIMEOUT,
             )
             self.connection_start_time = time.time()
-            self.last_message_time = time.time()
+            self.last_power_time = time.time()
             api_logger.info(
                 "WebSocket connected successfully (attempt #%s)",
                 self.reconnect_count + 1,
@@ -119,7 +121,8 @@ class WebSocketHandler:
 
             # Process the data
             await self.process_data_callback(data)
-            self.last_message_time = time.time()
+            if data.get("type") == "realtime_update":
+                self.last_power_time = time.time()
 
             # Check if this is a disconnection message from Sense
             if (
@@ -164,20 +167,20 @@ class WebSocketHandler:
         while not self.is_shutting_down:
             try:
                 current_time = time.time()
-                time_since_last_message = current_time - self.last_message_time
+                since_power = current_time - self.last_power_time
                 connection_duration = current_time - self.connection_start_time
 
-                # Check if we haven't received data in a while
-                if time_since_last_message > config.WS_HEARTBEAT_TIMEOUT:
+                # Check if we haven't received a power update in a while
+                if since_power > config.WS_HEARTBEAT_TIMEOUT:
                     api_logger.warning(
-                        "No data received for %.1fs, reconnecting...",
-                        time_since_last_message,
+                        "No power update for %.1fs, reconnecting...",
+                        since_power,
                     )
                     return False
 
                 # Send periodic pings
                 if (
-                    time_since_last_message > config.WS_HEARTBEAT_INTERVAL
+                    since_power > config.WS_HEARTBEAT_INTERVAL
                     and not await self.send_ping()
                 ):
                     api_logger.warning("Ping failed, reconnecting...")
@@ -186,9 +189,9 @@ class WebSocketHandler:
                 # Log connection health periodically
                 if int(connection_duration) % config.WS_HEALTH_LOG_INTERVAL == 0:
                     api_logger.info(
-                        "Connection healthy - Duration: %.1fm, Last message: %.1fs ago",
+                        "Connection healthy - Duration: %.1fm, Last power update: %.1fs ago",
                         connection_duration / 60,
-                        time_since_last_message,
+                        since_power,
                     )
 
                 await asyncio.sleep(config.WS_HEALTH_CHECK_INTERVAL)

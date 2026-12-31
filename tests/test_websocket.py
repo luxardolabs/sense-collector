@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
+from websockets.asyncio.server import serve
 from websockets.exceptions import InvalidHandshake, WebSocketException
 
 from app.collector.websocket import (
@@ -194,22 +195,74 @@ class TestWebSocketHandler:
         assert handler.is_shutting_down is True
         assert handler.ws.closed is True
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("message_type", "counts"),
+        [
+            ("realtime_update", True),
+            ("new_timeline_event", False),
+            ("device_states", False),
+            ("hello", False),
+            (["realtime_update"], False),
+            (None, False),
+        ],
+    )
+    async def test_only_a_power_update_resets_the_reconnect_timer(
+        self, handler, message_type, counts
+    ):
+        """Sense stops the power updates 15 minutes into a connection and goes on sending
+        the other frames: a busy device's events must not hide that."""
+        handler.last_power_time = 0.0
+        with patch("app.core.config.OUTPUT_RECEIVED_DATA", False):
+            assert await handler.handle_message(json.dumps({"type": message_type}))
+        assert (handler.last_power_time > 0) is counts
+
+
+@pytest.mark.asyncio
+async def test_a_connection_that_sends_only_events_is_replaced(monkeypatch):
+    """Against a real server: one power update per connection, then endless events."""
+    monkeypatch.setattr(config, "WS_HEARTBEAT_TIMEOUT", 1)
+    monkeypatch.setattr(config, "WS_HEALTH_CHECK_INTERVAL", 0.1)
+    monkeypatch.setattr(config, "WS_RECONNECT_DELAY_INITIAL", 0)
+    second_connection = asyncio.Event()
+    connections = 0
+
+    async def sense(ws):
+        nonlocal connections
+        connections += 1
+        if connections == 2:
+            second_connection.set()
+        await ws.send(json.dumps({"type": "realtime_update"}))
+        while True:
+            await ws.send(json.dumps({"type": "new_timeline_event"}))
+            await asyncio.sleep(0.05)
+
+    async with serve(sense, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        handler = WebSocketHandler(f"ws://127.0.0.1:{port}", {}, AsyncMock())
+        run = asyncio.create_task(handler.run())
+        try:
+            await asyncio.wait_for(second_connection.wait(), timeout=10)
+        finally:
+            run.cancel()
+            await asyncio.gather(run, return_exceptions=True)
+
 
 class TestMonitorConnectionHealth:
     """The health monitor is what notices a connection that is up but no longer delivering."""
 
     @pytest.mark.asyncio
     async def test_a_silent_connection_triggers_a_reconnect(self, handler):
-        """Past WS_HEARTBEAT_TIMEOUT with no frames, the socket is dead to us."""
+        """Past WS_HEARTBEAT_TIMEOUT with no power update, the socket is dead to us."""
         handler.ws = MockWS(open_=True)
-        handler.last_message_time = time.time() - (config.WS_HEARTBEAT_TIMEOUT + 5)
+        handler.last_power_time = time.time() - (config.WS_HEARTBEAT_TIMEOUT + 5)
         assert await handler.monitor_connection_health() is False
 
     @pytest.mark.asyncio
     async def test_a_failed_ping_triggers_a_reconnect(self, handler):
         """Quiet but not yet timed out: we ping, and a failed ping ends the connection."""
         handler.ws = MockWS(open_=True)
-        handler.last_message_time = time.time() - (config.WS_HEARTBEAT_INTERVAL + 1)
+        handler.last_power_time = time.time() - (config.WS_HEARTBEAT_INTERVAL + 1)
         with patch.object(handler, "send_ping", AsyncMock(return_value=False)):
             assert await handler.monitor_connection_health() is False
 
@@ -217,7 +270,7 @@ class TestMonitorConnectionHealth:
     async def test_a_healthy_connection_keeps_monitoring_until_shutdown(self, handler):
         """A fresh connection must NOT be torn down — it keeps looping until shutdown."""
         handler.ws = MockWS(open_=True)
-        handler.last_message_time = time.time()
+        handler.last_power_time = time.time()
 
         async def stop(_delay):
             handler.is_shutting_down = True
@@ -230,7 +283,7 @@ class TestMonitorConnectionHealth:
     @pytest.mark.asyncio
     async def test_a_transport_error_ends_the_connection(self, handler):
         handler.ws = MockWS(open_=True)
-        handler.last_message_time = time.time()
+        handler.last_power_time = time.time()
         with patch(
             "app.collector.websocket.asyncio.sleep",
             AsyncMock(side_effect=OSError("reset")),

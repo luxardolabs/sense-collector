@@ -92,7 +92,7 @@ A URL that names the Sense cloud (any `*.sense.com` host) must use `https://` or
 | Variable                                     | Default | Min | Max  | Description                                                                |
 | -------------------------------------------- | ------- | --- | ---- | -------------------------------------------------------------------------- |
 | `SENSE_COLLECTOR_WS_HEARTBEAT_INTERVAL`      | `10`    | 1   | 300  | WebSocket heartbeat interval (seconds)                                     |
-| `SENSE_COLLECTOR_WS_HEARTBEAT_TIMEOUT`       | `30`    | 5   | 600  | WebSocket heartbeat timeout (seconds)                                      |
+| `SENSE_COLLECTOR_WS_HEARTBEAT_TIMEOUT`       | `30`    | 5   | 600  | Seconds without a power update, or a ping answer, before reconnecting      |
 | `SENSE_COLLECTOR_WS_CLOSE_TIMEOUT`           | `2.0`   | 0.5 | 10   | Seconds to wait for the server's close frame on shutdown or reconnect      |
 | `SENSE_COLLECTOR_WS_RECONNECT_DELAY_INITIAL` | `5`     | 1   | 60   | Initial reconnection delay (seconds)                                       |
 | `SENSE_COLLECTOR_WS_RECONNECT_DELAY_CAP`     | `60`    | 10  | 3600 | Maximum reconnection delay (seconds)                                       |
