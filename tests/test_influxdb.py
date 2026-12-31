@@ -1045,9 +1045,7 @@ async def test_a_data_change_version_is_an_integer_or_left_out(
 
     await storage.persist_data_change_event("m", "ac", version, "g1", None, 1)
 
-    line = storage.write_points.call_args[0][0][0].to_line_protocol()
-    assert 'guid="g1"' in line
-    if expected is None:
-        assert "user_version" not in line
-    else:
-        assert re.search(rf"[ ,]{expected}[ ,]", line)
+    lines = [p.to_line_protocol() for p in storage.write_points.call_args[0][0]]
+    event = "data_change_event,device_id=ac,monitor_id=m"
+    versions = [] if expected is None else [f"{event} {expected} 1"]
+    assert lines == [f'{event} guid="g1" 1', *versions]

@@ -6,6 +6,7 @@ These tests write through the collector's own storage layer and read the points 
 Flux, so line protocol, precision, tags and auth are proven against the server, not a mock.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -17,6 +18,8 @@ import pytest
 from influxdb_client.client.exceptions import InfluxDBError
 from influxdb_client.client.influxdb_client_async import InfluxDBClientAsync
 
+from app.collector.client import SenseCollector
+from app.core import config
 from app.core.logging_config import configure_logging
 from app.storage.influxdb import InfluxDBStorage
 
@@ -242,29 +245,86 @@ async def test_a_timeline_event_is_accepted_whole(
     )
 
 
-@pytest.mark.asyncio
-async def test_a_data_change_without_a_version_is_accepted(
-    influx_params: dict[str, str],
-) -> None:
-    """Sense omits the version when a monitor comes back online; the event is stored
-    beside the numbered ones."""
-    monitor_id = f"live-{uuid.uuid4().hex[:12]}"
-    now = int(time.time()) - 5
-    storage = InfluxDBStorage(influx_params)
+@pytest.fixture
+def data_change_measurement(monkeypatch: pytest.MonkeyPatch) -> str:
+    """A measurement of the test's own: InfluxDB fixes a field's type per measurement."""
+    name = f"data_change_{uuid.uuid4().hex[:12]}"
+    monkeypatch.setattr(config, "MEASUREMENT_DATA_CHANGE", name)
+    return name
+
+
+async def _send_data_changes(
+    params: dict[str, str], payloads: list[dict[str, object]]
+) -> dict[str, int]:
+    """Send Sense payloads through the collector's own handler into InfluxDB."""
+    storage = InfluxDBStorage(params)
+    collector = SenseCollector("user", "password", storage)
+    collector.monitor_id = "m1"
     await storage.connect()
     try:
-        await storage.persist_data_change_event(monitor_id, "ac", 7, "g1", None, now)
-        await storage.persist_data_change_event(
-            monitor_id, "ac", "", "g2", None, now + 1
-        )
+        for payload in payloads:
+            await collector.handle_data_change(payload)
     finally:
         await storage.close()
+    return dict(storage.write_stats)
 
-    assert storage.write_stats == {"successful": 2, "failed": 0, "pending": 0}
-    rows = await _query(
-        influx_params,
-        f'from(bucket: "{influx_params["bucket"]}") |> range(start: -1h) '
-        f'|> filter(fn: (r) => r.monitor_id == "{monitor_id}")',
+
+async def _data_changes(
+    params: dict[str, str], measurement: str
+) -> list[dict[str, object]]:
+    """Each stored event as its fields, oldest first."""
+    events: dict[object, dict[str, object]] = {}
+    for row in await _query(
+        params,
+        f'from(bucket: "{params["bucket"]}") |> range(start: -1h) '
+        f'|> filter(fn: (r) => r._measurement == "{measurement}")',
+    ):
+        events.setdefault(row["_time"], {})[str(row["_field"])] = row["_value"]
+    return [events[time] for time in sorted(events, key=str)]
+
+
+@pytest.mark.asyncio
+async def test_data_changes_in_one_second_are_all_kept(
+    influx_params: dict[str, str], data_change_measurement: str
+) -> None:
+    """Sense leaves the version out as a monitor comes back online, and an event with no
+    device shares its tags with every other one."""
+    # start early in a second, so the three events share it
+    await asyncio.sleep(1.02 - time.time() % 1)
+    stats = await _send_data_changes(
+        influx_params, [{"user_version": 7, "guid": "g1"}, {"guid": "g2"}, {"guid": 3}]
     )
-    assert {r["_value"] for r in rows if r["_field"] == "guid"} == {"g1", "g2"}
-    assert [r["_value"] for r in rows if r["_field"] == "user_version"] == [7]
+    assert stats["failed"] == 0
+    assert await _data_changes(influx_params, data_change_measurement) == [
+        {"guid": "g1", "user_version": 7},
+        {"guid": "g2"},
+        {"guid": "3"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_data_change_with_a_null_guid_is_kept(
+    influx_params: dict[str, str], data_change_measurement: str
+) -> None:
+    stats = await _send_data_changes(influx_params, [{"guid": None}])
+    assert stats == {"successful": 1, "failed": 0, "pending": 0}
+    assert len(await _data_changes(influx_params, data_change_measurement)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_shard_with_a_text_version_costs_the_version_not_the_event(
+    influx_params: dict[str, str], data_change_measurement: str
+) -> None:
+    async with InfluxDBClientAsync(
+        url=influx_params["url"],
+        token=influx_params["token"],
+        org=influx_params["org"],
+    ) as client:
+        await client.write_api().write(
+            bucket=influx_params["bucket"],
+            record=f'{data_change_measurement},device_id=old guid="g0",user_version=""',
+        )
+    stats = await _send_data_changes(influx_params, [{"user_version": 7, "guid": "g1"}])
+    assert stats == {"successful": 1, "failed": 1, "pending": 0}
+    events = await _data_changes(influx_params, data_change_measurement)
+    assert events[-1] == {"guid": "g1"}

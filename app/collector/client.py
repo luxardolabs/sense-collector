@@ -1014,7 +1014,7 @@ class SenseCollector:
                 user_version=version_value,
                 guid=payload.get("guid", ""),
                 epoch_timestamp=epoch_timestamp,
-                influxdb_timestamp=int(datetime.now(UTC).timestamp()),
+                received_us=int(datetime.now(UTC).timestamp() * 1_000_000),
             )
         except MALFORMED_PAYLOAD as e:
             api_logger.error("Error handling data change: %s", e)

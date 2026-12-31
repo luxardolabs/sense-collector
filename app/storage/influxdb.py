@@ -955,27 +955,37 @@ class InfluxDBStorage:
         monitor_id: str,
         device_id: str,
         user_version: Any,
-        guid: str,
+        guid: Any,
         epoch_timestamp: int | None,
-        influxdb_timestamp: int,
+        received_us: int,
     ) -> None:
-        """Persist data change event."""
-        data_change_point = (
-            Point(config.MEASUREMENT_DATA_CHANGE)
-            .tag("monitor_id", monitor_id)
-            .tag("device_id", device_id)
-            .field("guid", guid)
+        """Persist data change event.
+
+        Written at microsecond precision: two events in one second would otherwise share a
+        timestamp and overwrite each other. The version goes in a line of its own, which
+        InfluxDB merges into the same event: a shard that holds user_version as text
+        refuses that line alone, and the event is kept.
+        """
+
+        def event_point() -> Point:
+            return (
+                Point(config.MEASUREMENT_DATA_CHANGE)
+                .tag("monitor_id", monitor_id)
+                .tag("device_id", device_id)
+                .time(received_us, write_precision="us")
+            )
+
+        data_change_point = event_point().field(
+            "guid", "" if guid is None else str(guid)
         )
+        if epoch_timestamp:
+            data_change_point.field("json_timestamp", epoch_timestamp)
+        points = [data_change_point]
 
         version = _version_number(user_version)
         if version is not None:
-            data_change_point.field("user_version", version)
-
-        if epoch_timestamp:
-            data_change_point.field("json_timestamp", epoch_timestamp)
-
-        data_change_point.time(influxdb_timestamp, write_precision="s")
-        await self.write_points([data_change_point])
+            points.append(event_point().field("user_version", version))
+        await self.write_points(points)
 
     async def persist_device_state(
         self,
