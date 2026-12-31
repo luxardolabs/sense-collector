@@ -1049,3 +1049,16 @@ async def test_a_data_change_version_is_an_integer_or_left_out(
     event = "data_change_event,device_id=ac,monitor_id=m"
     versions = [] if expected is None else [f"{event} {expected} 1"]
     assert lines == [f'{event} guid="g1" 1', *versions]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("guid", "written"), [(None, ""), (12, "12"), ("", "")])
+async def test_a_data_change_guid_is_always_text(influxdb_params, guid, written):
+    """The field is what keeps an event without a version from being an empty line."""
+    storage = InfluxDBStorage(influxdb_params)
+    storage.write_points = AsyncMock()
+
+    await storage.persist_data_change_event("m", "ac", None, guid, None, 1)
+
+    lines = [p.to_line_protocol() for p in storage.write_points.call_args[0][0]]
+    assert lines == [f'data_change_event,device_id=ac,monitor_id=m guid="{written}" 1']

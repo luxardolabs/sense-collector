@@ -9,6 +9,7 @@ Sense Collector combines two Sense data sources — the realtime WebSocket feed 
 | `sense_mains`          | WebSocket        | Whole-home mains: total wattage, per-leg voltage, and line frequency (Hz).                                                       |
 | `sense_devices`        | WebSocket + REST | Per-device realtime wattage, with device names resolved and cached from the API.                                                 |
 | `sense_event`          | WebSocket        | Timeline events — device on/off/idle state changes.                                                                              |
+| `data_change_event`    | WebSocket        | Notices from Sense that a device's data changed, with the version number when Sense sends one.                                   |
 | `sense_monitor_status` | REST             | Sense monitor health and connectivity: online state, IP/MAC, Wi-Fi SSID and signal strength, serial, and detection (NDT) status. |
 | `sense_always_on`      | REST             | The always-on baseline draw Sense attributes to your home.                                                                       |
 | `sense_o11y`           | Collector        | Collector observability — internal metrics about the collector's own operation for troubleshooting.                              |
