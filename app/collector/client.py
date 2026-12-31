@@ -52,7 +52,8 @@ def _totp_code(secret: str) -> str:
     """The current code. Sense chooses the secret's length, so pyotp's advice to use a longer
     one is nothing an operator can act on, and it would reach stderr as a bare text line."""
     with warnings.catch_warnings(action="ignore", category=InsecureSecretWarning):
-        return pyotp.TOTP(secret).now()
+        code: str = pyotp.TOTP(secret).now()
+    return code
 
 
 async def authenticate_with_sense(
