@@ -170,7 +170,7 @@ BOLD := \033[1m
 REPO_UID := $(shell stat -c %u . 2>/dev/null || echo 1000)
 REPO_GID := $(shell stat -c %g . 2>/dev/null || echo 1000)
 # Keep in lockstep with the Dockerfile's POETRY_VERSION so poetry-in-docker matches the build.
-POETRY_VERSION ?= 2.4.1
+POETRY_VERSION ?= 2.5.4
 POETRY_SPEC := poetry$(if $(POETRY_VERSION),==$(POETRY_VERSION),)
 POETRY_RUN := docker run --rm -u $(REPO_UID):$(REPO_GID) -e HOME=/tmp -v $(PWD):/work -w /work python:3.14-slim sh -c
 POETRY_PIP := python -m venv /tmp/v && /tmp/v/bin/pip install -q --root-user-action=ignore $(POETRY_SPEC)

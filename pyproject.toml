@@ -29,14 +29,15 @@ package-mode = false
 
 [tool.poetry.dependencies]
 python = "^3.14"
-httpx = {extras = ["http2"], version = "^0.28.1"}
-websockets = "^16.1"
+httpx = {extras = ["http2"], version = "^0.29.0"}
+# 17.4 is the floor: before it, a message split into endless fragments exhausted memory.
+websockets = "^17.4"
 aiofiles = "^25.1.0"
 influxdb-client = {extras = ["async"], version = "^1.50.0"}
-python-dateutil = "^2.9.0"
-pytz = "^2026.2"
+python-dateutil = "^4.0.0"
+pytz = "^2026.6"
 # The current TOTP code for an MFA-enabled Sense account (SENSE_COLLECTOR_MFA_SECRET).
-pyotp = "^2.9"
+pyotp = "^2.12"
 
 # --- Transitive security floors (luxaudit) ---
 # These are pulled in by influxdb-client[async] (aiohttp) and httpx[http2] (h2), whose
@@ -79,14 +80,14 @@ certifi = ">=2026.10.19"
 [tool.poetry.group.dev.dependencies]
 # Test tooling only. ruff/mypy and their `types-*` stubs are guard-owned: luxlint runs them
 # mount-only with the fleet stubs baked in (repo.guard_owned_tools_undeclared).
-pytest = "^9.1.1"
-pytest-asyncio = "^1.4.0"
-pytest-mock = "^3.14.0"
+pytest = "^9.2.0"
+pytest-asyncio = "^1.5.0"
+pytest-mock = "^3.17.0"
 # `make test` splits the suite over workers (luxarch test block).
 pytest-xdist = "^3.9.0"
 # Measures the real suite for `make test`'s coverage floor: the luxarch test block runs
 # coverage.py directly (`coverage run --branch`), then luxlint --coverage-ratchet judges it.
-coverage = "^7.10.0"
+coverage = "^7.18.1"
 
 [build-system]
 requires = ["hatchling"]
