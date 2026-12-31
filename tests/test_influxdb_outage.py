@@ -161,8 +161,8 @@ async def test_a_server_that_is_gone_and_comes_back(server, storage):
 
 @pytest.mark.asyncio
 async def test_a_server_that_never_answers_does_not_stop_the_reading(server, storage):
-    """The WebSocket reader waits for each write. A wait as long as the client's timeout
-    looked like a silent Sense and made the collector reconnect."""
+    """The WebSocket reader waits for each write, and a wait as long as the client's timeout
+    looks like a silent Sense: the collector reconnects."""
     server.answer = None
     started = time.monotonic()
     async with asyncio.timeout(5):
