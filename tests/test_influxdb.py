@@ -993,3 +993,28 @@ def test_a_count_beyond_int64_stays_a_float():
     assert _whole(3.0) == 3 and isinstance(_whole(3.0), int)
     assert _whole(1e20) == 1e20 and isinstance(_whole(1e20), float)
     assert _whole(-(2.0**63)) == -(2**63)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["garbage", "0001-01-01T00:00:00+05:00"])
+async def test_one_unusable_event_time_costs_only_its_own_event(influxdb_params, bad):
+    """A time before year 1 in UTC overflows when it is written as line protocol."""
+    storage = InfluxDBStorage(influxdb_params)
+    storage.write_api = AsyncMock()
+    for time in (bad, "2026-01-01T00:00:00.123Z"):
+        await storage.persist_timeline_data(
+            "m", "d", "Fridge", time, "t", "i", "b", "s", "u", "f"
+        )
+    assert storage.write_stats == {"successful": 1, "failed": 1, "pending": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["garbage", "0001-01-01T00:00:00+05:00"])
+async def test_an_unusable_event_time_leaves_no_event_queued(influxdb_params, bad):
+    storage = InfluxDBStorage(influxdb_params)
+    storage.write_api = AsyncMock()
+    await storage.persist_timeline_data(
+        "m", "d", "d", bad, "t", "i", "b", "s", "u", "f"
+    )
+    await storage.process_queued_timeline_events("d", "Fridge", "fridge")
+    assert "d" not in storage.timeline_event_queue

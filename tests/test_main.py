@@ -346,6 +346,8 @@ class TestValidateEnvironment:
             "JBSWY3DP1",
             "0000",
             "JBSWY3DPEHPK3PX\N{LATIN CAPITAL LETTER E WITH ACUTE}",
+            "JBSWY3DPEHPK3PX",
+            "JBSWY3DP",
         ],
     )
     def test_an_mfa_secret_that_is_not_base32_is_refused(self, caplog, secret):

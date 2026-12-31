@@ -65,16 +65,16 @@ def _url_problem(url: str, authenticates_with: str) -> str | None:
     return None
 
 
-def _is_base32(secret: str) -> bool:
-    """Whether `secret` decodes as base32 (padding optional), the TOTP secret format."""
+def _is_totp_secret(secret: str) -> bool:
+    """Whether `secret` is base32 (padding optional) for the 80 bits pyotp needs at least."""
     if not secret.isascii():
         # b32decode refuses non-ASCII with a plain ValueError, not binascii.Error.
         return False
     try:
-        base64.b32decode(secret + "=" * (-len(secret) % 8))
+        key = base64.b32decode(secret + "=" * (-len(secret) % 8))
     except binascii.Error:
         return False
-    return True
+    return len(key) >= 10
 
 
 def _not_http2_internals(record: logging.LogRecord) -> bool:
@@ -121,11 +121,12 @@ def validate_environment() -> None:
         logger.error("Missing required environment variables: %s", ", ".join(missing))
         raise ValueError("Missing required environment variables")
 
-    if config.MFA_SECRET and not _is_base32(config.MFA_SECRET):
+    if config.MFA_SECRET and not _is_totp_secret(config.MFA_SECRET):
         # The message names no part of the value: it is a credential.
         logger.error(
-            "SENSE_COLLECTOR_MFA_SECRET is not a base32 TOTP secret (letters A-Z and "
-            "digits 2-7, as the authenticator setup shows it): every login would fail."
+            "SENSE_COLLECTOR_MFA_SECRET is not a base32 TOTP secret of 16 or more "
+            "characters (letters A-Z and digits 2-7, as the authenticator setup shows "
+            "it): every login would fail."
         )
         raise ValueError("SENSE_COLLECTOR_MFA_SECRET is not a base32 TOTP secret")
 

@@ -276,7 +276,7 @@ class InfluxDBStorage:
         for point in points:
             try:
                 point.to_line_protocol()
-            except (TypeError, ValueError) as e:
+            except (TypeError, ValueError, OverflowError) as e:
                 self.write_stats["failed"] += 1
                 storage_logger.error("Dropping one unwritable point: %s", e)
             else:
