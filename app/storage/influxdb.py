@@ -368,8 +368,9 @@ class InfluxDBStorage:
                 return False
             self._log_outage(e)
             self._hold(points)
-        except Exception as e:
-            self._count_failed_write(e, len(points))
+        except Exception:
+            self.write_stats["failed"] += len(points)
+            storage_logger.exception("Error writing to InfluxDB")
             return False
         return lost == 0
 
@@ -392,12 +393,10 @@ class InfluxDBStorage:
         gateway's answer, and that the request's Authorization header."""
         if isinstance(error, InfluxDBError):
             self._log_write_error(error)
-        elif isinstance(error, NO_ANSWER):
+        else:
             storage_logger.error(
                 "InfluxDB did not answer a write: %s", type(error).__name__
             )
-        else:
-            storage_logger.error("Error writing to InfluxDB: %s", error, exc_info=error)
 
     def _hold(self, points: list[Point]) -> None:
         """Keep points for _store_held(), and start it when it is not running."""
@@ -462,9 +461,10 @@ class InfluxDBStorage:
                         self.held.settle()
                         self._count_failed_write(e, points)
                         one_by_one = max(0, one_by_one - 1)
-                except Exception as e:
+                except Exception:
                     self.held.settle()
-                    self._count_failed_write(e, points)
+                    self.write_stats["failed"] += points
+                    storage_logger.exception("Error writing held points to InfluxDB")
                 else:
                     self.held.settle()
                     self.write_stats["successful"] += points
