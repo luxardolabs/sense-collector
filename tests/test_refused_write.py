@@ -260,13 +260,13 @@ def test_the_servers_message_cannot_forge_a_line(server, capsys, monkeypatch, fm
         "html",
     ],
 )
-def test_an_odd_body_is_counted_and_logged_with_its_status(server, capsys, body):
+def test_an_odd_body_is_held_and_logged_with_its_status(server, capsys, body):
     setup_logging()
     server.status, server.body = 503, body
     storage, result = asyncio.run(_refused(server, points=3))
     out = capsys.readouterr().out
-    assert result is False
-    assert storage.write_stats == {"successful": 0, "failed": 3, "pending": 0}
+    assert result is True
+    assert storage.write_stats == {"successful": 0, "failed": 0, "pending": 3}
     assert "secret page" not in out
     assert "COOKIE-SECRET" not in out
     assert "503" in out, out

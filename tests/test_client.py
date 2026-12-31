@@ -1095,7 +1095,7 @@ class TestPeriodicLoops:
 class TestPeriodicSummary:
     @pytest.mark.asyncio
     async def test_summary_is_throttled(self, collector, storage):
-        storage.write_stats = {"successful": 1, "failed": 0}
+        storage.write_stats = {"successful": 1, "failed": 0, "pending": 0}
         collector.activity_stats["last_summary_time"] = time.time()
         collector.activity_stats["realtime_updates"] = 5
         await collector._log_periodic_summary()
@@ -1103,7 +1103,7 @@ class TestPeriodicSummary:
 
     @pytest.mark.asyncio
     async def test_summary_resets_counters_once_due(self, collector, storage):
-        storage.write_stats = {"successful": 1, "failed": 0}
+        storage.write_stats = {"successful": 1, "failed": 0, "pending": 0}
         collector.activity_stats["last_summary_time"] = time.time() - 301
         collector.activity_stats["realtime_updates"] = 5
         await collector._log_periodic_summary()

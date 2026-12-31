@@ -1075,7 +1075,7 @@ class SenseCollector:
             api_logger.info(
                 "Activity Summary (last %.1f min): Realtime: %s, Timeline: %s, "
                 "State changes: %s, Data changes: %s, Total events: %s, "
-                "InfluxDB writes: %s success / %s failed",
+                "InfluxDB writes: %s success / %s failed / %s held",
                 time_since_last / 60,
                 self.activity_stats["realtime_updates"],
                 self.activity_stats["timeline_events"],
@@ -1084,6 +1084,7 @@ class SenseCollector:
                 total_events,
                 influx_stats["successful"],
                 influx_stats["failed"],
+                influx_stats["pending"],
             )
 
             # Reset counters for next period

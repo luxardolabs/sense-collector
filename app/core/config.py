@@ -376,9 +376,16 @@ INFLUXDB_TIMEOUT = get_env_int(
     "SENSE_COLLECTOR_INFLUXDB_TIMEOUT", 30000, min_val=5000, max_val=120000
 )  # ms
 INFLUXDB_ENABLE_GZIP = get_env_bool("SENSE_COLLECTOR_INFLUXDB_ENABLE_GZIP", True)
-# No batch_size/flush_interval/retry knobs: the fleet standard uses the asyncio-native
-# client and writes one batch per poll cycle (each write awaited inline; a failed cycle
-# just retries on the next one).
+# No batch_size/flush_interval knobs: the fleet standard uses the asyncio-native client and
+# writes one batch per poll cycle, each write awaited inline.
+# How much is kept in memory, and tried again, while InfluxDB takes no writes: readings of the
+# last so many seconds (0 keeps none), within so many MB. Past either, the oldest are dropped.
+INFLUXDB_RETRY_MAX_SECONDS = get_env_int(
+    "SENSE_COLLECTOR_INFLUXDB_RETRY_MAX_SECONDS", 600, min_val=0, max_val=86400
+)
+INFLUXDB_RETRY_MAX_MB = get_env_int(
+    "SENSE_COLLECTOR_INFLUXDB_RETRY_MAX_MB", 32, min_val=1, max_val=1024
+)
 
 # InfluxDB Measurement Names (customizable)
 MEASUREMENT_MAINS = os.getenv("SENSE_COLLECTOR_MEASUREMENT_MAINS", "sense_mains")
@@ -534,6 +541,8 @@ def describe_settings() -> dict[str, str]:
         "SENSE_COLLECTOR_DEVICE_LIST_INTERVAL": str(DEVICE_LIST_INTERVAL),
         "SENSE_COLLECTOR_INFLUXDB_TIMEOUT": str(INFLUXDB_TIMEOUT),
         "SENSE_COLLECTOR_INFLUXDB_ENABLE_GZIP": str(INFLUXDB_ENABLE_GZIP),
+        "SENSE_COLLECTOR_INFLUXDB_RETRY_MAX_SECONDS": str(INFLUXDB_RETRY_MAX_SECONDS),
+        "SENSE_COLLECTOR_INFLUXDB_RETRY_MAX_MB": str(INFLUXDB_RETRY_MAX_MB),
         "SENSE_COLLECTOR_EXPORT_FOLDER": EXPORT_FOLDER,
         "SENSE_COLLECTOR_OUTPUT_RECEIVED_DATA": str(OUTPUT_RECEIVED_DATA),
         "SENSE_COLLECTOR_LOG_LEVEL_API": LOG_LEVEL_API,

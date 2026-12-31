@@ -217,7 +217,7 @@ def test_token_in_a_malformed_answer(capsys, raw):
     finally:
         listener.close()
     out = capsys.readouterr().out
-    assert result is False, repr(result)
+    assert result is True, repr(result)
     at = out.find("SECRET-token")
     assert at < 0, out[max(0, at - 300) : at + 60]
 
@@ -300,7 +300,7 @@ def _malformed(raw: bytes, token: str) -> object:
 )
 def test_an_encoded_or_quoted_token_in_a_malformed_answer(capsys, raw, token):
     setup_logging()
-    assert _malformed(raw, token) is False
+    assert _malformed(raw, token) is True
     out = capsys.readouterr().out
     at = out.find("SECRET-token")
     assert at < 0, out[max(0, at - 300) : at + 60]

@@ -8,6 +8,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
+import aiohttp
 import pytz
 from dateutil import parser
 from influxdb_client import Point
@@ -17,6 +18,7 @@ from influxdb_client.client.write_api_async import WriteApiAsync
 
 from app.core import config
 from app.core.privacy import hide_tokens
+from app.storage.held_writes import HeldWrites
 from app.utils.logging import storage_logger
 
 # Expected failures when turning an untrusted payload into points: a missing or renamed key,
@@ -27,12 +29,42 @@ MALFORMED_PAYLOAD = (KeyError, IndexError, TypeError, ValueError)
 # The above plus what an actual InfluxDB write can fail with.
 WRITE_ERRORS = (*MALFORMED_PAYLOAD, OSError, InfluxDBError)
 
+# What says InfluxDB is not there, or not ready, whatever the write holds.
+NO_ANSWER = (OSError, TimeoutError, aiohttp.ClientError)
+# Answers below 500 that later writes can get past: a token, organization or bucket that is
+# still being restored, a slow server, a rate limit. The others refuse the data itself.
+_RETRY_STATUS = frozenset({401, 403, 404, 408, 429})
+# Seconds a cycle's own write may take before it is held: the WebSocket reader waits for it,
+# and 30 seconds without a power update make the collector reconnect to Sense.
+FIRST_TRY_LIMIT = 5
+# Seconds between tries while InfluxDB takes no writes, doubled up to the second one.
+RETRY_DELAY = 1
+RETRY_DELAY_CAP = 10
+RETRY_LOG_INTERVAL = 60
+# Seconds shutdown spends on storing what is held; Docker kills the container after 10.
+CLOSE_LIMIT = 3
+
 _DROPPED = re.compile(r"dropped=(\d{1,18})")
 
 # InfluxDB quotes the refused line, device names included, in a parse error. Greedy to
 # the last quote, since a name can hold one, and to the end when none closes it.
 _QUOTED_LINE = re.compile(r"(unable to parse )'(?:.*'|.*)", re.DOTALL)
 _REASON_LOGGED = 300
+
+
+def _status(error: BaseException) -> int | None:
+    """The HTTP status of the answer an InfluxDB client error carries, if it has one."""
+    status = getattr(getattr(error, "response", None), "status", None)
+    return status if isinstance(status, int) else None
+
+
+def _worth_retrying(error: Exception) -> bool:
+    """Whether the same write can succeed later. Sending it twice stores it once: a point
+    with the same tags and time replaces itself."""
+    if isinstance(error, NO_ANSWER):
+        return True
+    status = _status(error)
+    return status is not None and (status >= 500 or status in _RETRY_STATUS)
 
 
 def _tag(value: Any) -> Any:
@@ -194,8 +226,8 @@ class InfluxDBStorage:
 
         # Fleet ingestion standard: the asyncio-native client (aiohttp). It must be created
         # inside a running loop, so __init__ only validates config — connect() opens the
-        # connection. Every cycle's write is awaited inline, so there is nothing to flush on
-        # shutdown.
+        # connection. Every cycle's write is awaited inline; only what InfluxDB does not take
+        # is held, and _store_held() writes it once InfluxDB is back.
         self.client: InfluxDBClientAsync | None = None
         self.write_api: WriteApiAsync | None = None
 
@@ -211,12 +243,18 @@ class InfluxDBStorage:
         # Track write statistics
         self.write_stats = {"successful": 0, "failed": 0, "pending": 0}
 
+        self.held = HeldWrites(
+            config.INFLUXDB_RETRY_MAX_SECONDS, config.INFLUXDB_RETRY_MAX_MB * 1024**2
+        )
+        self._retry_task: asyncio.Task[None] | None = None
+        self._closing = asyncio.Event()
+
     async def connect(self) -> None:
         """Open the asyncio-native InfluxDB connection and start the queue processor.
 
         The async client must be created inside a running loop. ping() (unauthenticated)
         fails fast on an unreachable/unhealthy server; auth/bucket problems instead surface
-        on the first write (see write_points) and are retried on the next cycle.
+        on the first write (see write_points) and are retried.
         """
         self.client = InfluxDBClientAsync(
             url=self.url,
@@ -268,11 +306,11 @@ class InfluxDBStorage:
 
     async def write_points(self, points: list[Point]) -> bool:
         """Write the cycle's points as ONE batched async write, awaited inline; True when
-        every point was written.
+        every point was written, or is held until InfluxDB takes writes again.
 
         Each Point already carries its own timestamp precision (set in the persist methods),
         so no write_precision is passed here. Auth/bucket errors are logged with actionable
-        guidance but never crash the collector — the next cycle simply retries.
+        guidance but never crash the collector.
         """
         if not points:
             return True
@@ -296,29 +334,152 @@ class InfluxDBStorage:
         if not points:
             return False
 
+        if self._retry_task is not None:
+            self._hold(points)
+            return lost == 0
+
+        can_hold = config.INFLUXDB_RETRY_MAX_SECONDS > 0
         try:
             # Guard the eager line-protocol serialization — only pay it when DEBUG is on.
             if storage_logger.isEnabledFor(logging.DEBUG):
                 for p in points:
                     storage_logger.debug("Writing point: %s", p.to_line_protocol())
-            await self.write_api.write(bucket=self.bucket, org=self.org, record=points)
+            async with asyncio.timeout(self._first_try_limit() if can_hold else None):
+                await self.write_api.write(
+                    bucket=self.bucket, org=self.org, record=points
+                )
             self.write_stats["successful"] += len(points)
-        except InfluxDBError as e:
-            dropped = self._dropped_count(e, len(points))
-            self.write_stats["failed"] += dropped
-            self.write_stats["successful"] += len(points) - dropped
-            self._log_write_error(e)
-            return False
         except Exception as e:
-            self.write_stats["failed"] += len(points)
-            storage_logger.exception("Error writing to InfluxDB: %s", e)
-            return False
+            if not can_hold or not _worth_retrying(e):
+                self._count_failed_write(e, len(points))
+                return False
+            if self._retry_task is None:
+                self._start_holding(e)
+            self._hold(points)
         return lost == 0
+
+    @staticmethod
+    def _first_try_limit() -> float:
+        """Never so long that the wait alone looks like a silent Sense."""
+        return min(FIRST_TRY_LIMIT, config.WS_HEARTBEAT_TIMEOUT / 2)
+
+    def _count_failed_write(self, error: Exception, sent: int) -> None:
+        """Count and log a write that is not tried again."""
+        if isinstance(error, InfluxDBError):
+            dropped = self._dropped_count(error, sent)
+            self._log_write_error(error)
+        else:
+            dropped = sent
+            storage_logger.error("Error writing to InfluxDB: %s", error, exc_info=error)
+        self.write_stats["failed"] += dropped
+        self.write_stats["successful"] += sent - dropped
+
+    def _start_holding(self, error: Exception) -> None:
+        """Log why InfluxDB took no write, and start trying again."""
+        if isinstance(error, InfluxDBError):
+            self._log_write_error(error)
+        else:
+            storage_logger.error(
+                "InfluxDB did not answer a write: %s: %s", type(error).__name__, error
+            )
+        storage_logger.warning(
+            "Holding new readings in memory until InfluxDB takes writes again, for up to "
+            "%s seconds or %s MB",
+            config.INFLUXDB_RETRY_MAX_SECONDS,
+            config.INFLUXDB_RETRY_MAX_MB,
+        )
+        self._retry_task = asyncio.create_task(
+            self._store_held(self.write_stats["failed"])
+        )
+
+    def _hold(self, points: list[Point]) -> None:
+        self.held.add(points)
+        self._count_held()
+
+    def _count_held(self) -> int:
+        """Bring the statistics up to date with what is held; how many points were dropped."""
+        dropped = self.held.pop_dropped()
+        self.write_stats["failed"] += dropped
+        self.write_stats["pending"] = self.held.points
+        return dropped
+
+    async def _store_held(self, failed_before: int) -> None:
+        """Write what is held, oldest first, waiting between tries while InfluxDB takes no
+        writes. Ends when nothing is held; new writes then go straight to InfluxDB again.
+        `failed_before` is the failed count when the outage began."""
+        started = last_logged = time.monotonic()
+        delay = RETRY_DELAY
+        stored = 0
+        try:
+            await self._pause(delay)
+            while self.write_api is not None and (write := self.held.take()):
+                try:
+                    await self.write_api.write(
+                        bucket=self.bucket,
+                        org=self.org,
+                        record=write.lines,
+                        write_precision=write.precision,
+                    )
+                except asyncio.CancelledError:
+                    self.held.put_back(write)
+                    raise
+                except Exception as e:
+                    if not _worth_retrying(e):
+                        self._count_failed_write(e, write.points)
+                        continue
+                    self.held.put_back(write)
+                    self._count_held()
+                    if self._closing.is_set():
+                        return
+                    if time.monotonic() - last_logged >= RETRY_LOG_INTERVAL:
+                        last_logged = time.monotonic()
+                        storage_logger.warning(
+                            "InfluxDB takes no writes since %.0fs: %s points held, %s lost",
+                            last_logged - started,
+                            self.held.points,
+                            self.write_stats["failed"] - failed_before,
+                        )
+                    await self._pause(delay)
+                    delay = min(delay * 2, RETRY_DELAY_CAP)
+                else:
+                    delay = RETRY_DELAY
+                    stored += write.points
+                    self.write_stats["successful"] += write.points
+                    self._count_held()
+            self._count_held()
+            storage_logger.info(
+                "InfluxDB takes writes again after %.0fs: %s held points stored, %s lost",
+                time.monotonic() - started,
+                stored,
+                self.write_stats["failed"] - failed_before,
+            )
+        finally:
+            self._retry_task = None
+
+    async def _pause(self, seconds: float) -> None:
+        """Sleep, cut short by shutdown."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._closing.wait(), timeout=seconds)
+
+    async def _finish_held(self) -> None:
+        """Shutdown: one more try at what is held, then give it up."""
+        self._closing.set()
+        if (task := self._retry_task) is not None:
+            await asyncio.wait({task}, timeout=CLOSE_LIMIT)
+            if not task.done():
+                task.cancel()
+                await asyncio.wait({task})
+        self.held.drop_all()
+        if lost := self._count_held():
+            storage_logger.error(
+                "Shutting down while InfluxDB takes no writes: %s held points lost",
+                lost,
+            )
 
     @staticmethod
     def _dropped_count(error: InfluxDBError, sent: int) -> int:
         """How many points a failed write lost: a 422 partial write names its `dropped=N`."""
-        status = getattr(getattr(error, "response", None), "status", None)
+        status = _status(error)
         match = _DROPPED.search(str(getattr(error, "message", "") or error))
         if status == 422 and match:
             return min(int(match.group(1)), sent)
@@ -349,7 +510,7 @@ class InfluxDBStorage:
 
     def _log_write_error(self, error: InfluxDBError) -> None:
         """Log an InfluxDB write failure with actionable guidance (auth/bucket)."""
-        status = getattr(getattr(error, "response", None), "status", None)
+        status = _status(error)
         if status == 401:
             storage_logger.error(
                 "InfluxDB rejected the write (401 Unauthorized) — check the token has write "
@@ -594,8 +755,8 @@ class InfluxDBStorage:
     ) -> bool:
         """Persist device details and usage data.
 
-        False only when the detail point failed to write, so the caller can fetch again
-        rather than cache a detail InfluxDB never received. A payload that cannot be
+        False only when the detail point was refused, so the caller can fetch again rather
+        than cache a detail InfluxDB never received. A payload that cannot be
         written at all is True: fetching it again would only spend the API's rate limit.
         """
         try:
@@ -1122,8 +1283,8 @@ class InfluxDBStorage:
                 self.timeline_event_queue.clear()
             await self.write_points(points)
         finally:
-            # Every cycle's write is awaited inline, so shutdown just releases the session,
-            # even when a queued event could not be turned into a point.
+            # Even when a queued event could not be turned into a point.
+            await self._finish_held()
             await self._close_client()
             storage_logger.info("InfluxDB client closed")
 

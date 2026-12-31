@@ -53,7 +53,7 @@ async def test_write_points_empty_is_noop(influxdb_params):
 
 @pytest.mark.asyncio
 async def test_write_error_logged_not_raised(influxdb_params):
-    """A write failure is caught + counted, never raised — the next cycle retries."""
+    """A write failure is caught + counted, never raised."""
     storage = InfluxDBStorage(influxdb_params)
     storage.write_api = AsyncMock()
     storage.write_api.write.side_effect = InfluxDBError(message="boom")
@@ -503,7 +503,7 @@ async def test_write_points_counts_failures(influxdb_params):
     """A failed batch must be counted, so the periodic summary reports real data loss."""
     storage = InfluxDBStorage(influxdb_params)
     storage.write_api = AsyncMock()
-    storage.write_api.write = AsyncMock(side_effect=_influx_error(401))
+    storage.write_api.write = AsyncMock(side_effect=_influx_error(400))
     await storage.write_points([Point("m").field("v", 1), Point("m").field("v", 2)])
     assert storage.write_stats["failed"] == 2
     assert storage.write_stats["successful"] == 0
@@ -522,7 +522,7 @@ async def test_write_points_survives_a_non_influx_error(influxdb_params):
     """Anything the client raises must be counted and logged, never propagated."""
     storage = InfluxDBStorage(influxdb_params)
     storage.write_api = AsyncMock()
-    storage.write_api.write = AsyncMock(side_effect=OSError("socket reset"))
+    storage.write_api.write = AsyncMock(side_effect=RuntimeError("client bug"))
     await storage.write_points([Point("m").field("v", 1)])
     assert storage.write_stats["failed"] == 1
 
