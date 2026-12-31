@@ -544,3 +544,10 @@ def test_every_build_of_the_runtime_image_refreshes_its_os_packages() -> None:
     assert len(builds) >= 2, builds
     for build in builds:
         assert "--build-arg OS_UPGRADE_DATE=$(OS_UPGRADE_DATE)" in build, build
+
+
+def test_a_stack_starts_without_warnings_about_another_stacks_variables() -> None:
+    """Compose interpolates every service whatever the profile, and prints a warning for each
+    unset variable that names no default: a prod env file sets none of the bundled stacks'."""
+    compose = (REPO / "compose.yml").read_text()
+    assert re.findall(r"(?<!\$)\$(?:\{\w+\}|\w+)", compose) == []
