@@ -4012,7 +4012,7 @@ format: ## THE canonical fixer (luxlint --format) — safe autofixes + canonical
 	@if $(NO_REGISTRY); then $(SKIP_MSG); exit 0; fi; \
 	$(GUARD_RUN) --user $(REPO_UID):$(REPO_GID) $(LUXLINT_IMAGE) --format
 
-# The suite's settings for the test block below: a real InfluxDB 2.7 (the service every deployed
+# The suite's settings for the test block below: a real InfluxDB (the image every bundled
 # stack writes to) from the compose `test` profile, its fixed test credentials from .env.e2e.
 TEST_ENV_FILE := .env.e2e
 TEST_SERVICES := sense_test_influxdb

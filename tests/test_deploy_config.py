@@ -107,13 +107,45 @@ def test_each_dev_grafana_is_served_by_name_on_the_edge_not_a_port() -> None:
         service = _service(compose, stack)
         assert "ports:" not in service, stack
         assert re.search(
-            rf"^    networks:\n      default: \{{\}}\n      dev-edge:\n"
-            rf"        ipv4_address: {re.escape(address)}$",
+            rf"^      dev-edge:\n        ipv4_address: {re.escape(address)}$",
             service,
             re.M,
         ), stack
         assert f"container_name: {stack}" in service, stack
     assert re.search(r"^networks:\n  dev-edge:\n    external: true$", compose, re.M)
+
+
+def test_each_dev_grafana_reaches_its_influxdb_by_address_on_its_own_network() -> None:
+    """Any container on `dev-edge` can claim a name there and would receive Grafana's InfluxDB
+    sign-in, so each pair meets at pinned addresses on a network of the stack's own."""
+    compose = (REPO / "compose.yml").read_text()
+    for stack, subnet in (("tyle", "172.28.58"), ("bb", "172.28.59")):
+        front = f"sense_{stack}_front"
+        grafana = _service(compose, f"sense_dev_{stack}_grafana")
+        influxdb = _service(compose, f"sense_dev_{stack}_influxdb")
+        assert f"INFLUX_HOST: {subnet}.11\n" in grafana
+        assert f"      {front}:\n        ipv4_address: {subnet}.10\n" in grafana
+        assert "default: {}" not in grafana
+        assert f"      {front}:\n        ipv4_address: {subnet}.11\n" in influxdb
+        assert "dev-edge" not in influxdb
+        assert (
+            f"  {front}:\n    name: {front}\n    ipam:\n      config:\n"
+            f"        - subnet: {subnet}.0/24\n          ip_range: {subnet}.128/25\n"
+        ) in compose
+
+
+def test_the_bundled_images_and_the_plugin_are_exact_versions() -> None:
+    """InfluxDB migrates its data forward only, so a moving tag could take a volume to a release
+    it cannot come back from. Grafana downloads nothing but the pinned plugin."""
+    compose = (REPO / "compose.yml").read_text()
+    for image in ("influxdb", "grafana/grafana"):
+        tags = re.findall(rf"^\s+image: {re.escape(image)}:(\S+)$", compose, re.M)
+        assert len(tags) == 1, (image, tags)
+        assert re.fullmatch(r"\d+\.\d+\.\d+", tags[0]), (image, tags)
+    grafana_env = compose.split("x-grafana: &grafana")[1].split("\nx-")[0]
+    assert 'GF_PLUGINS_PREINSTALL_DISABLED: "true"' in grafana_env
+    assert 'GF_INSTALL_PLUGINS_FORCE: "true"' in grafana_env
+    assert re.search(r"GF_INSTALL_PLUGINS: digrich-bubblechart-panel \d", grafana_env)
 
 
 DEV_GRAFANA_ENTRYPOINT = REPO / "ops" / "grafana" / "dev-entrypoint.sh"
@@ -246,17 +278,17 @@ def test_the_demo_runs_in_its_own_compose_project() -> None:
 
 
 def test_each_grafana_reaches_its_own_stacks_influxdb() -> None:
-    """The provisioned datasource must name a host that exists on the stack's network."""
+    """The provisioned datasource takes its host from the stack; the demo's is a service name
+    on a network of its own project (the dev stacks' addresses have their own test)."""
     datasource = (
         REPO / "grafana" / "provisioning" / "datasources" / "influxdb.yml"
     ).read_text()
     assert "url: http://${INFLUX_HOST}:8086" in datasource
 
     compose = (REPO / "compose.yml").read_text()
-    for stack in ("dev_tyle", "dev_bb", "demo"):
-        service = compose.split(f"  sense_{stack}_grafana:")[1].split("\n  sense_")[0]
-        assert f"INFLUX_HOST: sense_{stack}_influxdb" in service, stack
-        assert f"  sense_{stack}_influxdb:" in compose
+    service = compose.split("  sense_demo_grafana:")[1].split("\n  sense_")[0]
+    assert "INFLUX_HOST: sense_demo_influxdb" in service
+    assert "  sense_demo_influxdb:" in compose
 
 
 def test_grafana_never_holds_the_influxdb_admin_token() -> None:

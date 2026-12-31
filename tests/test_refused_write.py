@@ -68,7 +68,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.send_response(204)
-        self.send_header("X-Influxdb-Version", "v2.7")
+        self.send_header("X-Influxdb-Version", "v2")
         self.end_headers()
 
     def do_POST(self):

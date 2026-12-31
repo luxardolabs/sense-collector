@@ -24,8 +24,9 @@ name: sense-collector
 # bb 172.30.0.14), the address the edge routes its dev name to (dev-sense-collector,
 # dev-sense-collector-bb); the edge has no Docker DNS, so a Grafana on any other address is a 502.
 # Only the demo Grafana publishes a host port, on 127.0.0.1 unless the env file sets GRAFANA_BIND.
-# InfluxDB is reached by SERVICE NAME on the compose network, so it never contends for a port
-# with a sibling fleet stack.
+# InfluxDB publishes no port, so it never contends for one with a sibling fleet stack: the
+# collectors and the demo Grafana reach it by service name on the compose network, a dev Grafana
+# by its pinned address on the stack's own front network.
 
 # oom_score_adj: when the shared Docker VM runs out of memory, the kernel kills the highest
 # score first. The stacks rank last (-500, never -1000: a service that may never be killed
@@ -57,7 +58,7 @@ x-influx-init: &influx-init
   GRAFANA_INFLUX_PASSWORD: ${GRAFANA_INFLUX_PASSWORD:-}
 
 x-influx: &influx
-  image: influxdb:2.7
+  image: influxdb:2.10.3
   logging: *logging
   environment: *influx-init
   healthcheck:
@@ -69,14 +70,18 @@ x-influx: &influx
   oom_score_adj: -500
 
 x-grafana: &grafana
-  image: grafana/grafana:11.3.0
+  image: grafana/grafana:13.4.1
   logging: *logging
   environment: &grafana-env
     GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
     GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
     GF_USERS_ALLOW_SIGN_UP: "false"
-    # Panel plugins the bundled dashboards use but that aren't Grafana core.
-    GF_INSTALL_PLUGINS: digrich-bubblechart-panel
+    # Grafana runs what its pinned image holds and one plugin, the bubble chart of the Device
+    # Overview, at an exact version. PREINSTALL_DISABLED stops it downloading a set of apps at
+    # every start; FORCE installs ours all the same, and an installed one starts offline.
+    GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    GF_INSTALL_PLUGINS_FORCE: "true"
+    GF_INSTALL_PLUGINS: digrich-bubblechart-panel 2.0.1
     INFLUX_BUCKET: ${INFLUX_BUCKET}
     GRAFANA_INFLUX_PASSWORD: ${GRAFANA_INFLUX_PASSWORD:-}
   restart: unless-stopped
@@ -98,6 +103,10 @@ services:
     <<: *influx
     profiles: [dev-tyle]
     container_name: sense_dev_tyle_influxdb
+    networks:
+      default: {}
+      sense_tyle_front:
+        ipv4_address: 172.28.58.11
     volumes:
       - sense_dev_tyle_influxdb_data:/var/lib/influxdb2
       - sense_dev_tyle_influxdb_config:/etc/influxdb2
@@ -112,7 +121,7 @@ services:
     <<: *grafana
     environment:
       <<: *grafana-env
-      INFLUX_HOST: sense_dev_tyle_influxdb
+      INFLUX_HOST: 172.28.58.11
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-}
     # Served by name on the dev host's edge: refuses a guessable admin password and sets it on
     # every start (ops/grafana/dev-entrypoint.sh). In the container, not as a required compose
@@ -132,7 +141,8 @@ services:
       - ./grafana/shared-local:/var/lib/grafana/dashboards:ro
       - sense_dev_tyle_grafana_data:/var/lib/grafana
     networks:
-      default: {}
+      sense_tyle_front:
+        ipv4_address: 172.28.58.10
       dev-edge:
         ipv4_address: 172.30.0.13
     depends_on:
@@ -156,6 +166,10 @@ services:
     <<: *influx
     profiles: [dev-bb]
     container_name: sense_dev_bb_influxdb
+    networks:
+      default: {}
+      sense_bb_front:
+        ipv4_address: 172.28.59.11
     volumes:
       - sense_dev_bb_influxdb_data:/var/lib/influxdb2
       - sense_dev_bb_influxdb_config:/etc/influxdb2
@@ -170,7 +184,7 @@ services:
     <<: *grafana
     environment:
       <<: *grafana-env
-      INFLUX_HOST: sense_dev_bb_influxdb
+      INFLUX_HOST: 172.28.59.11
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-}
     # The same guard as the tyle Grafana (ops/grafana/dev-entrypoint.sh).
     entrypoint: ["/bin/sh", "-c", "test -f /ops/dev-entrypoint.sh || { echo 'REFUSING: /ops/dev-entrypoint.sh is not mounted: run the dev stack from a checkout the dev host has at the same path' >&2; exit 1; }; exec /bin/sh /ops/dev-entrypoint.sh"]
@@ -187,7 +201,8 @@ services:
       - ./grafana/shared-local:/var/lib/grafana/dashboards:ro
       - sense_dev_bb_grafana_data:/var/lib/grafana
     networks:
-      default: {}
+      sense_bb_front:
+        ipv4_address: 172.28.59.10
       dev-edge:
         ipv4_address: 172.30.0.14
     depends_on:
@@ -349,6 +364,21 @@ services:
 networks:
   dev-edge:
     external: true
+  # Each dev Grafana reaches its InfluxDB here by address: any container on dev-edge can claim a
+  # name there and would receive Grafana's sign-in. Infra assigns the
+  # subnets; what joins without a pin lands in the upper half.
+  sense_tyle_front:
+    name: sense_tyle_front
+    ipam:
+      config:
+        - subnet: 172.28.58.0/24
+          ip_range: 172.28.58.128/25
+  sense_bb_front:
+    name: sense_bb_front
+    ipam:
+      config:
+        - subnet: 172.28.59.0/24
+          ip_range: 172.28.59.128/25
 
 volumes:
   sense_dev_tyle_influxdb_data:

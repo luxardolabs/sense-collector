@@ -139,7 +139,7 @@ Sense cloud API/WebSocket -> app/collector (client + websocket) -> app/storage/i
 | test      | `e2e`                    | fake            | ephemeral, no Grafana     | `make test-e2e`   |
 
 - `make prod-up` runs prod-tyle on this host, from `.env.prod-tyle` (`prod-tyle-logs`, `prod-tyle-ps`). `make prod-deploy` (the emitted block) runs a released version on a remote node: set `PROD_NODE` in `Makefile.local`; it sends `.env.prod-tyle` there as `.env` (that file must set `PROD_TYLE_ENV_FILE=.env`, or the deploy refuses), and the container named in `PROD_CONTAINERS` proves the release, since the collector serves no HTTP. `prod-sync`, `prod-ps`, `prod-logs` and `prod-health` read that node.
-- Bundled `influxdb:2.7` + Grafana are dev/demo/test only. InfluxQL dashboards need a DBRP mapping (`ops/influxdb/init-dbrp.sh`); Grafana is provisioned via `grafana/provisioning/` (datasource pinned uid `uDxwFcOGz`; dashboards from `grafana/shared-local/`, using the `${data_source}` picker var).
+- Bundled InfluxDB 2.x + Grafana (exact versions in `compose.yml`) are dev/demo/test only. Each dev Grafana reaches its InfluxDB by pinned address on its own front network (`sense_tyle_front`, `sense_bb_front`), never by name. InfluxQL dashboards need a DBRP mapping (`ops/influxdb/init-dbrp.sh`); Grafana is provisioned via `grafana/provisioning/` (datasource pinned uid `uDxwFcOGz`; dashboards from `grafana/shared-local/`, using the `${data_source}` picker var).
 - **Emulator**: `harness/fake_sense.py` — pure-stdlib Sense cloud fake (HTTP auth + REST + hand-rolled RFC 6455 WebSocket). Point the collector at it with `SENSE_COLLECTOR_API_BASE_URL` / `SENSE_COLLECTOR_WS_BASE_URL`. See `harness/README.md`.
 
 ## Configuration

@@ -1,6 +1,6 @@
-"""InfluxDBStorage against a REAL InfluxDB 2.7 — the service the deployed stacks run.
+"""InfluxDBStorage against a REAL InfluxDB — the image the bundled stacks run.
 
-`make test` starts an ephemeral `influxdb:2.7` (compose profile `test`, service
+`make test` starts an ephemeral InfluxDB (compose profile `test`, service
 `sense_test_influxdb`) on an isolated network and passes its coordinates as TEST_INFLUXDB_*.
 These tests write through the collector's own storage layer and read the points back with
 Flux, so line protocol, precision, tags and auth are proven against the server, not a mock.
@@ -194,3 +194,49 @@ async def test_a_refused_write_is_logged_with_the_servers_reason(
     assert "withheld" not in line["message"]
     assert "HTTP 422" in line["message"]
     assert "X-Influxdb" not in line["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_timeline_event_is_accepted_whole(
+    influx_params: dict[str, str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """InfluxDB answers 422 to a field named `time`, the point's own timestamp column. An event
+    is written at once when its device has a name, and from the queue once it gets one."""
+    monitor_id = f"live-{uuid.uuid4().hex[:12]}"
+    epoch = int(time.time()) - 5
+    storage = InfluxDBStorage(influx_params)
+    await storage.connect()
+    try:
+        for device_id, name in (("dev-oven", "Oven"), ("dev-ac", "dev-ac")):
+            await storage.persist_timeline_data(
+                monitor_id=monitor_id,
+                device_id=device_id,
+                device_name=name,
+                time=epoch,
+                event_type="new_timeline",
+                icon="stove",
+                body=f"{name} turned on",
+                device_state="DeviceOn",
+                user_device_type="Oven",
+                device_transition_from_state="DeviceOff",
+            )
+        await storage.process_queued_timeline_events("dev-ac", "AC Unit", "ac")
+    finally:
+        await storage.close()
+
+    assert "write failed" not in caplog.text
+    assert storage.write_stats == {"successful": 2, "failed": 0, "pending": 0}
+    rows = await _query(
+        influx_params,
+        f'from(bucket: "{influx_params["bucket"]}") |> range(start: -1h) '
+        f'|> filter(fn: (r) => r.monitor_id == "{monitor_id}" and r._field == "body")',
+    )
+    assert {r["device_name"]: r["_value"] for r in rows} == {
+        "Oven": "Oven turned on",
+        "AC Unit": "AC Unit turned on",
+    }
+    assert all(
+        isinstance(r["_time"], datetime) and int(r["_time"].timestamp()) == epoch
+        for r in rows
+    )

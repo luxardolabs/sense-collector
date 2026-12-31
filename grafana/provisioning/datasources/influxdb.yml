@@ -11,7 +11,8 @@ datasources:
     uid: uDxwFcOGz
     type: influxdb
     access: proxy
-    # Each stack's Grafana service sets INFLUX_HOST to its own InfluxDB service name.
+    # Each stack's Grafana service sets INFLUX_HOST to its own InfluxDB: a service name in
+    # the demo, a pinned address in the dev stacks.
     url: http://${INFLUX_HOST}:8086
     isDefault: true
     user: grafana
