@@ -18,14 +18,14 @@
   "by_public_version": [],
   "warnings": [],
   "image": {
-    "ref": "luxardolabs/sense-collector:2026.12.2",
+    "ref": "luxardolabs/sense-collector:2026.12.3",
     "inert": false,
     "inert_reason": "",
     "error": "",
     "not_released": [],
     "os": [
       {
-        "image": "luxardolabs/sense-collector:2026.12.2",
+        "image": "luxardolabs/sense-collector:2026.12.3",
         "declared": "luxardolabs/sense-collector:{version}",
         "title": "Sense Collector",
         "family": "debian",
@@ -42,6 +42,6 @@
     "expired": [],
     "unjudged": []
   },
-  "commit": "a5c785fc8059aec2023ccafb9aa2fc62f0c1cc7c",
-  "generated_at": "2026-12-31T16:16:44Z"
+  "commit": "ccd4a2976320a4781e75b29a8674fc3103b41890",
+  "generated_at": "2026-12-31T17:23:32Z"
 }
