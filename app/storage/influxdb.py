@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 import logging
 import math
 import re
@@ -307,6 +308,23 @@ class InfluxDBStorage:
             return min(int(match.group(1)), sent)
         return sent
 
+    @staticmethod
+    def _server_reason(error: InfluxDBError) -> str | None:
+        """The `message` of InfluxDB's JSON error body, or None when the answer is not one.
+
+        The logging module withholds the client's error, whose text quotes every response
+        header and the whole body. This one field says why the write was refused. A body that
+        is not InfluxDB's (a proxy's page) is never logged.
+        """
+        body = getattr(getattr(error, "response", None), "data", None)
+        if not isinstance(body, str | bytes):
+            return None
+        try:
+            reason = json.loads(body)["message"]
+        except ValueError, KeyError, TypeError:
+            return None
+        return reason if isinstance(reason, str) else None
+
     def _log_write_error(self, error: InfluxDBError) -> None:
         """Log an InfluxDB write failure with actionable guidance (auth/bucket)."""
         status = getattr(getattr(error, "response", None), "status", None)
@@ -323,6 +341,8 @@ class InfluxDBStorage:
                 self.bucket,
                 self.org,
             )
+        elif reason := self._server_reason(error):
+            storage_logger.error("InfluxDB write failed (HTTP %s): %s", status, reason)
         else:
             storage_logger.error("InfluxDB write failed: %s", error)
 

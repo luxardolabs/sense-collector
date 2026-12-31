@@ -469,6 +469,28 @@ def test_write_error_guidance_is_actionable(influxdb_params, caplog, status, exp
     assert expected in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (
+            '{"code": "invalid", "message": "field type conflict"}',
+            "field type conflict",
+        ),
+        (b'{"message": "field type conflict"}', "field type conflict"),
+        ("<html>proxy page</html>", None),
+        ('{"code": "invalid"}', None),
+        ('{"message": {"nested": 1}}', None),
+        ("[]", None),
+        (None, None),
+    ],
+    ids=["json", "bytes", "not-json", "no-message", "not-text", "not-object", "empty"],
+)
+def test_only_influxdbs_own_message_is_read_from_a_refusal(body, reason):
+    error = InfluxDBError(message="boom")
+    error.response = MagicMock(status=422, data=body)
+    assert InfluxDBStorage._server_reason(error) == reason
+
+
 def test_write_error_guidance_names_the_bucket_and_org(influxdb_params, caplog):
     storage = InfluxDBStorage(influxdb_params)
     storage._log_write_error(_influx_error(401))

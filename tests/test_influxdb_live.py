@@ -19,7 +19,6 @@ from influxdb_client.client.influxdb_client_async import InfluxDBClientAsync
 
 from app.core.logging_config import configure_logging
 from app.storage.influxdb import InfluxDBStorage
-from app.utils.logging import storage_logger
 
 ENV_KEYS = ("url", "token", "org", "bucket")
 
@@ -169,9 +168,8 @@ async def test_a_refused_write_is_logged_with_the_servers_reason(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A field-type conflict (422) logged the way the storage layer logs a write error keeps
-    the server's reason: the client's ApiException holds a cyclic response graph, which is
-    no validation error."""
+    """A field-type conflict (422) keeps the server's reason in the log line, and none of the
+    response headers the client's ApiException quotes beside it."""
     root = logging.getLogger()
     monkeypatch.setattr(root, "handlers", root.handlers[:])
     monkeypatch.setattr(logging.Logger, "makeRecord", logging.Logger.makeRecord)
@@ -188,9 +186,11 @@ async def test_a_refused_write_is_logged_with_the_servers_reason(
             )
     assert "conflict" in str(refused.value)
 
-    storage_logger.error("InfluxDB write failed: %s", refused.value)
+    InfluxDBStorage(influx_params)._log_write_error(refused.value)
 
     lines = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x]
     (line,) = [x for x in lines if x["logger"] == "storage"]
     assert "conflict" in line["message"], line["message"]
     assert "withheld" not in line["message"]
+    assert "HTTP 422" in line["message"]
+    assert "X-Influxdb" not in line["message"]
