@@ -1,4 +1,4 @@
-# luxarch:logging-contract asset v6 - DO NOT edit this marker line; it is how repo.emitted_assets_current knows your copy is current. Re-emit with `luxarch --emit logging-contract`.
+# luxarch:logging-contract asset v8 - DO NOT edit this marker line; it is how repo.emitted_assets_current knows your copy is current. Re-emit with `luxarch --emit logging-contract`.
 """The logging module's contract, asked of your copy of the module.
 
 Save as `tests/test_logging_contract.py` and set the one EDIT THIS line. `configure_logging(trace_ids=)`
@@ -25,7 +25,13 @@ smoke test misses, each against a change to the module that would otherwise go u
   is withheld, in a traceback too, and so is an object (a dataclass, a slotted class) holding one;
 - an entry of a validation error's `errors()` is written without its `input`, wherever it is passed,
   and an entry whose message is the validator's own (`value_error`, `assertion_error`, a custom type)
-  as its `type` and `loc` only;
+  without its `msg` and `ctx` too, each name kept over `[withheld]` and every other key as passed;
+- so is an entry with parts left out: one asked for with `include_input=False`, one of pydantic's v1
+  API (which has no `input`), one an application cut down or copied into a class; read as a mapping, by
+  its views, as the one argument a message names keys of, or spread over a call's own fields; and so is
+  what the v1 API holds an error in before `errors()` words it;
+- the text of an error the record itself carries (`log.exception(f"failed: {err}")`, asyncio's "never
+  retrieved" line) is replaced in the message and the text fields;
 - a database driver's error (asyncpg, psycopg, psycopg2, PyMySQL), and SQLAlchemy's wrapper of one
   or of any other driver's, is withheld the same way: its traceback keeps the type, the SQLSTATE and
   the constraint name, and none of the values its message quotes;
@@ -34,17 +40,12 @@ smoke test misses, each against a change to the module that would otherwise go u
   (`Key (...)=(...)`, `Failing row contains (...)`), whatever its class (an application's own error
   built from a driver's);
 - an argument, field, object or exception that holds no validation error is written as passed;
-- a value that raises when it is read is written as its type, and the line is still written;
-- a redactor (`configure_logging(redact=)`) sees every field, one that is not plain text as the text the
-  line writes for it, and a line it fails on is written without its content, never as passed; a record
-  that cannot be written is reported on stderr by logger and error type only, and a stderr that is gone
-  never raises out of the log call;
-- `extra=` may use any name; `environment`, a stack and what JSON cannot hold are written;
-- `LOG_LEVEL`, `levels=` and `LOG_MODULE_LEVELS` set the levels, a malformed one is skipped, and an
-  access log the server turned off stays off.
+- a value that raises when it is read is written as its type, and the line is still written.
 
-These tests run every line and branch of the module, so your suite needs none of its own for it and its
-coverage floor holds on them alone.
+With `luxarch --emit logging-writer-contract` (what writes a line, its redactor, header values, levels
+and the text it cuts), which `--emit logging-contract --update <this file>` writes beside it, these
+tests run every line and branch of the module, so your suite needs none of its own for it and its
+coverage floor holds on the two alone.
 
 The validation cases raise pydantic's own errors where the repo has pydantic. Without it, they raise a
 stand-in that carries pydantic_core's class name and package and gives pydantic's `errors()` entries,
@@ -56,24 +57,27 @@ Edit nothing else. A failure here is the module's contract broken, not a test to
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import dataclasses
+import functools
+import gc
 import importlib
 import json
 import logging
-import sys
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager
 from types import SimpleNamespace
-from typing import Annotated, Any, Protocol, runtime_checkable
+from typing import Annotated, Any, NamedTuple, Protocol, runtime_checkable
 
 import pytest
 
 # --- EDIT THIS: where your copy of the emitted logging module is imported from. ---
 LOGGING_MODULE = "app.core.logging_config"
 
-# The stdlib method the module replaces; named so the restore reads as what it is.
+# The stdlib methods the module replaces; named so the restore reads as what it is.
 _MAKE_RECORD = "makeRecord"
+_CALL_HANDLERS = "callHandlers"
 _TID = "0af7651916cd43dd8448eb211c80319c"
 _SID = "b7ad6b7169203331"
 
@@ -123,6 +127,7 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Rig]:
     root = logging.getLogger()
     handlers, level = list(root.handlers), root.level
     make_record = logging.Logger.makeRecord
+    call_handlers = logging.Logger.callHandlers
     r = _Rig(monkeypatch)
     try:
         yield r
@@ -132,6 +137,7 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Rig]:
         root.handlers[:] = handlers
         root.setLevel(level)
         setattr(logging.Logger, _MAKE_RECORD, make_record)
+        setattr(logging.Logger, _CALL_HANDLERS, call_handlers)
 
 
 def _good() -> tuple[str, str]:
@@ -305,6 +311,9 @@ def test_configuring_again_without_a_source_stops_writing_ids(rig: _Rig) -> None
 
 
 _QUOTED = "swordfish-for-the-contract"
+# How a validation error's text begins: a line without it withholds the error, not only the input that
+# the wording's own cut takes out.
+_ERRORS_OWN_TEXT = "validation error for"
 
 
 def _pydantic() -> Any:
@@ -331,8 +340,19 @@ def _stand_in(
     are its class's, so the module can withhold it only by knowing its class."""
     module, name = where
 
-    def errors(self: Exception) -> list[dict[str, object]]:
-        return [dict(entry)]
+    def errors(
+        self: Exception,
+        *,
+        include_url: bool = True,
+        include_context: bool = True,
+        include_input: bool = True,
+    ) -> list[dict[str, object]]:
+        left_out = {
+            "url": not include_url,
+            "ctx": not include_context,
+            "input": not include_input,
+        }
+        return [{k: v for k, v in entry.items() if not left_out.get(k)}]
 
     def text(self: Exception) -> str:
         given = f", input_value={entry['input']!r}" if "input" in entry else ""
@@ -376,12 +396,14 @@ def _validation_error() -> Exception:
 class _Refused(Protocol):
     """A validation error, as far as these tests read one."""
 
-    def errors(self) -> list[dict[str, object]]: ...
+    def errors(self, *, include_input: bool = ...) -> list[dict[str, object]]: ...
 
 
-def _errors_of(err: Exception) -> list[dict[str, object]]:
+def _errors_of(
+    err: Exception, *, include_input: bool = True
+) -> list[dict[str, object]]:
     assert isinstance(err, _Refused)
-    return err.errors()
+    return err.errors(include_input=include_input)
 
 
 def _stand_in_quoting(kind: str) -> Exception:
@@ -657,7 +679,7 @@ def test_a_validation_errors_input_handed_any_other_way_is_withheld(
     rig.configure(None, text=text)
     _HANDED[how](rig, _validation_error())
     (line,) = rig.formatted or rig.lines()
-    assert _QUOTED not in line
+    assert _QUOTED not in line and _ERRORS_OWN_TEXT not in line
 
 
 @pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
@@ -696,7 +718,7 @@ def test_arguments_and_fields_without_a_validation_error_are_written_as_passed(
 
 
 @pytest.mark.parametrize("kind", ["value", "assert", "custom"])
-def test_an_entry_whose_message_is_the_validators_own_keeps_only_its_type_and_loc(
+def test_an_entry_whose_message_is_the_validators_own_is_written_without_it(
     rig: _Rig, kind: str
 ) -> None:
     rig.configure(None)
@@ -704,7 +726,264 @@ def test_an_entry_whose_message_is_the_validators_own_keeps_only_its_type_and_lo
     (line,) = rig.lines()
     assert _QUOTED not in line
     assert "'loc'" in line and "'type'" in line
-    assert "'msg'" not in line and "'ctx'" not in line
+    assert "'msg': '[withheld]'" in line and "'ctx': '[withheld]'" in line
+
+
+def _in_v1(kind: str) -> dict[str, object]:
+    """An entry as pydantic's v1 API words one: no `input`, and a dotted type of its own."""
+    return {"loc": ("password",), "msg": f"{_QUOTED} is too weak", "type": kind}
+
+
+# An entry that quotes the value it refused, with some of its parts left out.
+_CUT_DOWN: dict[str, Callable[[], dict[str, object]]] = {
+    "a validator's, without its input": lambda: _errors_of(
+        _quoting("value"), include_input=False
+    )[0],
+    "an assert's, without its input": lambda: _errors_of(
+        _quoting("assert"), include_input=False
+    )[0],
+    "a custom error's, without its input": lambda: _errors_of(
+        _quoting("custom"), include_input=False
+    )[0],
+    "v1's": lambda: _in_v1("value_error"),
+    "v1's, of a class of its own": lambda: _in_v1("value_error.weak_password"),
+    "its loc and msg": lambda: {"loc": ["password"], "msg": f"{_QUOTED} is too weak"},
+    "its type, loc and ctx": lambda: {
+        "type": "value_error",
+        "loc": ("password",),
+        "ctx": {"error": ValueError(_QUOTED)},
+    },
+    "its type, loc and input": lambda: {
+        "type": "missing",
+        "loc": ("password",),
+        "input": _QUOTED,
+    },
+    "an error object for its type": lambda: {
+        "type": ValueError(_QUOTED),
+        "loc": ("password",),
+        "input": _QUOTED,
+    },
+    "its type and input, of pydantic's own": lambda: {
+        "type": "int_parsing",
+        "input": _QUOTED,
+    },
+    "its type and msg, of a validator's own": lambda: {
+        "type": "value_error",
+        "msg": f"{_QUOTED} is too weak",
+    },
+    "all but its loc": lambda: {
+        "type": "weak_password",
+        "msg": f"{_QUOTED} is too weak",
+        "input": _QUOTED,
+    },
+}
+
+
+@dataclasses.dataclass
+class _FieldError:
+    """An application's own class for an entry."""
+
+    loc: object
+    msg: object
+    type: object
+    row: int = 7
+
+
+class _FieldTuple(NamedTuple):
+    loc: object
+    msg: object
+
+
+def _with_fields(rig: _Rig, message: str, fields: dict[str, object]) -> None:
+    """A warning whose `extra` is a mapping built elsewhere, which an app's own line names field by field."""
+    rig.log.handle(
+        rig.log.makeRecord(
+            rig.log.name,
+            logging.WARNING,
+            __file__,
+            1,
+            message,
+            (),
+            None,
+            extra=fields,
+        )
+    )
+
+
+# Each way a log call can hold one entry.
+_ENTRY_HANDED: dict[str, Callable[[_Rig, dict[str, object]], None]] = {
+    "in the list errors() gives": lambda r, e: r.log.warning("refused: %s", [e]),
+    "alone": lambda r, e: r.log.warning("refused: %s", e),
+    "as a field": lambda r, e: r.log.warning("refused", extra={"errors": [e]}),
+    "in an exception's argument": lambda r, e: r.log.warning(
+        "refused: %s", _raised_with([e])
+    ),
+    "by its values": lambda r, e: r.log.warning("refused: %s", e.values()),
+    "by its items": lambda r, e: r.log.warning("refused", extra={"why": e.items()}),
+    "by the keys the message names": lambda r, e: r.log.warning(
+        "refused: %(loc)s %(msg)s %(input)s %(ctx)s",
+        {"loc": "", "msg": "", "input": "", "ctx": "", **e},
+    ),
+    "spread over the call's fields": lambda r, e: _with_fields(r, "refused", e),
+    "in a partial's arguments": lambda r, e: r.log.warning(
+        "refused: %s", functools.partial(print, [e])
+    ),
+}
+
+
+@pytest.mark.parametrize("how", list(_ENTRY_HANDED))
+@pytest.mark.parametrize("which", list(_CUT_DOWN))
+@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
+def test_an_entry_with_parts_left_out_is_withheld_like_a_whole_one(
+    rig: _Rig, which: str, how: str, text: bool
+) -> None:
+    rig.configure(None, text=text)
+    _ENTRY_HANDED[how](rig, _CUT_DOWN[which]())
+    (line,) = rig.lines()
+    assert _QUOTED not in line and "refused" in line
+
+
+def test_an_entry_with_parts_left_out_keeps_what_quotes_nothing(rig: _Rig) -> None:
+    rig.configure(None)
+    entry = _in_v1("value_error")
+    (whole,) = _errors_of(_validation_error(), include_input=False)
+    rig.log.warning("%s", entry)
+    rig.log.warning("%s", entry.keys())
+    rig.log.warning("%(type)s %(msg)s", entry)
+    rig.log.warning("%s", [whole])
+    _with_fields(rig, "refused", {**entry, "request": 7})
+    _with_fields(rig, "refused", {**whole, "input": _QUOTED})
+    lines = rig.json_lines()
+    said = "{'loc': ('password',), 'msg': '[withheld]', 'type': 'value_error'}"
+    assert lines[0]["message"] == said
+    assert lines[1]["message"] == "dict_keys(['loc', 'msg', 'type'])"
+    assert lines[2]["message"] == "value_error [withheld]"
+    assert lines[3]["message"] == str([whole])
+    assert lines[4]["attributes"] == {
+        "loc": ["password"],
+        "msg": "[withheld]",
+        "type": "value_error",
+        "request": 7,
+    }
+    assert lines[5]["attributes"]["msg"] == whole["msg"]
+    assert lines[5]["attributes"]["input"] == "[withheld]"
+
+
+def test_an_entry_copied_into_a_class_keeps_its_other_fields(rig: _Rig) -> None:
+    rig.configure(None)
+    quoting = f"{_QUOTED} is too weak"
+    copied = _FieldError(("password",), quoting, "value_error")
+    fixed = _FieldError(("age",), "Field required", "missing")
+    rig.log.warning("%s", copied, extra={"errors": [copied]})
+    rig.log.warning("%s", _FieldTuple(("password",), quoting))
+    rig.log.warning("%s", fixed)
+    first, second, third = rig.lines()
+    assert _QUOTED not in first and _QUOTED not in second
+    kept = "<_FieldError {'loc': ('password',), 'msg': '[withheld]', 'type': "
+    assert first.count(f"{kept}'value_error', 'row': 7}}>") == 2
+    assert "<_FieldTuple {'loc': ('password',), 'msg': '[withheld]'}>" in second
+    assert "msg='Field required'" in third
+
+
+def test_a_dict_that_is_no_entry_loses_nothing_unsaid(rig: _Rig) -> None:
+    """An application's own `loc` and `msg`: what is withheld is named, and the rest is kept."""
+    rig.configure(None)
+    event = {"loc": "WH-3", "msg": "restock failed", "sku": "A1", "qty": 4}
+    rig.log.warning("moved", extra={"event": event})
+    (line,) = rig.json_lines()
+    assert line["attributes"]["event"] == {**event, "msg": "[withheld]"}
+
+
+def _finished_task(err: Exception) -> asyncio.Task[None]:
+    async def job() -> None:
+        raise err
+
+    async def main() -> asyncio.Task[None]:
+        task = asyncio.create_task(job())
+        await asyncio.wait([task])
+        return task
+
+    return asyncio.run(main())
+
+
+@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
+def test_a_finished_tasks_error_is_withheld_and_still_reported_by_asyncio(
+    rig: _Rig, text: bool
+) -> None:
+    """Reading the task must not mark its error as retrieved; asyncio's own line about it holds the
+    error's text in a string, beside the error."""
+    rig.configure(None, text=text)
+    asyncios = logging.getLogger("asyncio")
+    rig.monkeypatch.setattr(asyncios, "handlers", [rig.probe])
+    task = _finished_task(_validation_error())
+    rig.log.warning("%s", task, extra={"task": task})
+    (read,) = rig.lines()
+    assert read.count("<Task: input withheld>") == 2
+    del task
+    rig.probe.records[0].args = ()
+    rig.probe.records[0].__dict__.pop("task")
+    rig.probe.records[0].msg = "read"
+    gc.collect()
+    never = rig.lines()[-1]
+    assert "never retrieved" in never and "<ValidationError: input withheld>" in never
+    assert _QUOTED not in never
+
+
+@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
+def test_an_errors_text_beside_the_error_itself_is_withheld(
+    rig: _Rig, text: bool
+) -> None:
+    rig.configure(None, text=text)
+    for err in (_quoting("value"), _wrapped(_driver_error("psycopg")), _unreadable()):
+        try:
+            raise ExceptionGroup("batch", [err])
+        except ExceptionGroup:
+            said = "unreadable" if isinstance(err, LookupError) else f"{err} / {err!r}"
+            built = f"refused: {said}; kept"
+            rig.log.exception(built, extra={"why": said, "n": 1})
+    for line in rig.lines():
+        assert _QUOTED not in line and "; kept" in line
+
+
+def _unreadable() -> Exception:
+    def closed(self: object) -> str:
+        raise LookupError("closed")
+
+    broken = type("Broken", (LookupError,), {"__str__": closed, "__repr__": closed})
+    err: Exception = broken(_QUOTED)
+    return err
+
+
+def test_a_place_beside_no_message_is_no_entry(rig: _Rig) -> None:
+    rig.configure(None)
+    shelf = {"loc": "A7", "type": "shelf", "count": 3}
+    rig.log.warning("%s", shelf, extra={"shelves": [shelf]})
+    _with_fields(rig, "moved", shelf)
+    first, second = rig.json_lines()
+    assert first["message"] == str(shelf)
+    assert first["attributes"] == {"shelves": [shelf]}
+    assert second["attributes"] == shelf
+
+
+@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
+def test_what_the_v1_api_holds_an_error_in_is_written_as_its_type(
+    rig: _Rig, text: bool
+) -> None:
+    """`err.raw_errors`: each is a `Representation` over slots, whose repr quotes the error."""
+
+    def shown(self: object) -> str:
+        return f"ErrorWrapper(exc=ValueError('{_QUOTED}'), loc=('password',))"
+
+    wrapper = type(
+        "ErrorWrapper",
+        (),
+        {"__module__": "pydantic.v1.error_wrappers", "__repr__": shown},
+    )()
+    rig.configure(None, text=text)
+    rig.log.warning("refused: %s", [wrapper], extra={"raw": wrapper})
+    (line,) = rig.lines()
+    assert _QUOTED not in line
+    assert line.count("<ErrorWrapper: input withheld>") == 2
 
 
 @pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
@@ -863,7 +1142,7 @@ def test_an_error_and_the_row_that_refers_back_to_it_are_both_withheld(
     rig.log.warning("import failed: %s; row %s", err, row)
     rig.log.warning("import failed", extra={"error": err, "row": row})
     for line in rig.lines():
-        assert _QUOTED not in line
+        assert _QUOTED not in line and _ERRORS_OWN_TEXT not in line
 
 
 @pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
@@ -901,6 +1180,7 @@ def test_a_validation_error_after_a_batch_past_the_search_is_withheld(
 _OTHER_PACKAGES = {
     "pydantic v1": ("pydantic.v1.error_wrappers", "ValidationError"),
     "fastapi": ("fastapi.exceptions", "ValidationException"),
+    "jsonschema": ("jsonschema.exceptions", "ValidationError"),
 }
 
 
@@ -1099,15 +1379,6 @@ def test_functions_classes_and_numbers_beside_a_validation_error_are_written_as_
     assert "[<built-in function len>, <class 'int'>, 2j, " in message
 
 
-class _Unprintable:
-    """A value whose `str()` and `repr()` both raise."""
-
-    def __str__(self) -> str:
-        raise LookupError("no text")
-
-    __repr__ = __str__
-
-
 class _ManySlots:
     """Slots as a class writes them: a private one, one never set, and the two that hold no value."""
 
@@ -1160,250 +1431,3 @@ def test_a_record_made_elsewhere_with_no_arguments_is_written(rig: _Rig) -> None
     made = logging.makeLogRecord({"msg": ["a", 1], "args": None})
     rig.probe.records.append(made)
     assert rig.json_lines()[0]["message"] == "['a', 1]"
-
-
-@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
-def test_a_stack_is_written(rig: _Rig, text: bool) -> None:
-    rig.configure(None, text=text)
-    rig.log.warning("here", stack_info=True)
-    assert "test_a_stack_is_written" in rig.lines()[0].partition("Stack (")[2]
-
-
-def test_exc_info_outside_an_except_block_costs_nothing(rig: _Rig) -> None:
-    rig.configure(None)
-    empty = {"msg": "nothing raised", "exc_info": (None, None, None)}
-    rig.probe.records.append(logging.makeLogRecord(empty))
-    (line,) = rig.json_lines()
-    assert line["message"] == "nothing raised" and "exception_type" not in line
-
-
-def test_the_environment_is_on_every_line(rig: _Rig) -> None:
-    rig.configure(None, environment="staging")
-    rig.log.warning("where")
-    assert rig.json_lines()[0]["environment"] == "staging"
-
-
-def test_a_field_may_have_any_name(rig: _Rig) -> None:
-    """A name the record uses itself, and the name the module would keep it under."""
-    rig.configure(None)
-    rig.log.warning(
-        "fields",
-        extra={"name": "n", "extra_name": "m", "message": "k", "trace_id": "t"},
-    )
-    (line,) = rig.json_lines()
-    assert line["message"] == "fields" and line["trace_id"] == "t"
-    assert line["attributes"] == {"name": "n", "extra_name": "m", "message": "k"}
-
-
-def test_what_json_cannot_hold_costs_the_value_never_the_line(rig: _Rig) -> None:
-    rig.configure(None)
-    cycle: list[object] = []
-    cycle.append(cycle)
-    rig.log.warning(
-        "odd",
-        extra={"nan": float("nan"), "half": 0.5, "cycle": cycle, "bad": _Unprintable()},
-    )
-    rig.log.warning("odd context", extra={"trace_id": float("inf")})
-    odd, no_attributes = rig.json_lines()
-    assert odd["attributes"]["nan"] == "nan" and odd["attributes"]["half"] == 0.5
-    assert odd["attributes"]["cycle"] == "[[...]]"
-    assert "_Unprintable object at" in odd["attributes"]["bad"]
-    assert no_attributes["trace_id"] == "inf"
-
-
-# ── the redactor ──
-
-
-def _scrub(part: dict[str, Any]) -> dict[str, Any]:
-    """A repo's redactor: it masks the secret in any text it is shown."""
-    return {
-        k: v.replace(_QUOTED, "[scrubbed]") if isinstance(v, str) else v
-        for k, v in part.items()
-    }
-
-
-@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
-def test_a_redactor_sees_every_field_as_the_line_writes_it(
-    rig: _Rig, text: bool
-) -> None:
-    rig.configure(None, text=text, redact=_scrub)
-    rig.log.warning(
-        "token %s",
-        _QUOTED,
-        extra={
-            "in_list": [_QUOTED, 1],
-            "in_error": RuntimeError(_QUOTED),
-            "nan": float("nan"),
-            "count": 0.5,
-            "nothing": None,
-            "left_alone": [1, 2],
-            "unprintable": _Unprintable(),
-        },
-    )
-    (line,) = rig.lines()
-    assert _QUOTED not in line and line.count("[scrubbed]") == 3
-    assert "_Unprintable object at" in line
-    if not text:
-        fields = json.loads(line)["attributes"]
-        assert fields["in_list"] == '["[scrubbed]", 1]'
-        assert fields["in_error"] == "[scrubbed]"
-        assert fields["left_alone"] == [1, 2] and fields["count"] == 0.5
-
-
-@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
-def test_a_line_with_no_fields_goes_through_the_redactor(rig: _Rig, text: bool) -> None:
-    rig.configure(None, text=text, redact=_scrub)
-    rig.log.warning("token %s", _QUOTED)
-    (line,) = rig.lines()
-    assert "token [scrubbed]" in line and _QUOTED not in line
-
-
-@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
-def test_a_redactor_may_drop_and_add_a_field_it_is_shown_as_text(
-    rig: _Rig, text: bool
-) -> None:
-    def redact(part: dict[str, Any]) -> dict[str, Any]:
-        if isinstance(part.get("ids"), str):
-            return {"ids_withheld": "yes"}
-        return part
-
-    rig.configure(None, text=text, redact=redact)
-    rig.log.warning("batch", extra={"ids": [_QUOTED]})
-    (line,) = rig.lines()
-    assert _QUOTED not in line and "ids_withheld" in line
-
-
-@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
-def test_a_field_the_redactor_fails_on_as_text_is_withheld_alone(
-    rig: _Rig, text: bool
-) -> None:
-    """A redactor that reads one field's structure raises when it is handed that field's text."""
-
-    def redact(part: dict[str, Any]) -> dict[str, Any]:
-        if "user" in part:
-            part["user"] = {**part["user"], "email": "[scrubbed]"}
-        return part
-
-    rig.configure(None, text=text, redact=redact)
-    rig.log.warning("signup", extra={"user": {"email": _QUOTED}, "ids": [7, 8]})
-    (line,) = rig.lines()
-    assert _QUOTED not in line and "signup" in line and "[7, 8]" in line
-    assert "[withheld: the redactor failed on this field as written: TypeError]" in line
-
-
-@pytest.mark.parametrize("text", [False, True], ids=["json", "text"])
-@pytest.mark.parametrize("fails_on", ["message", "field"])
-def test_a_line_the_redactor_fails_on_is_written_without_its_content(
-    rig: _Rig, fails_on: str, text: bool
-) -> None:
-    def redact(part: dict[str, Any]) -> Any:
-        if fails_on in part and fails_on == "message":
-            raise ValueError(_QUOTED)
-        return None if fails_on in part else part
-
-    rig.configure(None, text=text, redact=redact)
-    rig.log.warning("token %s", _QUOTED, extra={"field": _QUOTED})
-    (line,) = rig.lines()
-    assert _QUOTED not in line
-    assert "[REDACTED: the redactor failed on this line]" in line
-    why = "ValueError" if fails_on == "message" else "returned NoneType, not a mapping"
-    assert why in line
-
-
-# ── a record that cannot be written ──
-
-
-def _unwritable(rig: _Rig) -> None:
-    """A message whose arguments do not fit it, handed to the module's own handler."""
-    record = logging.makeLogRecord(
-        {"name": "contract.unwritable", "msg": "%d", "args": (_QUOTED,)}
-    )
-    logging.getLogger().handlers[0].handle(record)
-
-
-def test_a_record_that_cannot_be_written_is_reported_without_its_content(
-    rig: _Rig, capsys: pytest.CaptureFixture[str]
-) -> None:
-    rig.configure(None, redact=_scrub)
-    _unwritable(rig)
-    report = capsys.readouterr().err
-    assert "contract.unwritable: TypeError" in report and _QUOTED not in report
-
-
-def test_with_no_redactor_the_report_is_the_standard_librarys(
-    rig: _Rig, capsys: pytest.CaptureFixture[str]
-) -> None:
-    rig.configure(None)
-    _unwritable(rig)
-    assert "--- Logging error ---" in capsys.readouterr().err
-
-
-class _Stderr:
-    """A stderr whose every write raises."""
-
-    def __init__(self, error: type[Exception]) -> None:
-        self.error = error
-
-    def write(self, _text: str) -> int:
-        raise self.error
-
-
-def test_a_stderr_that_is_gone_never_raises_out_of_the_log_call(rig: _Rig) -> None:
-    rig.configure(None, redact=_scrub)
-    for gone in (_Stderr(BrokenPipeError), None):
-        rig.monkeypatch.setattr(sys, "stderr", gone)
-        _unwritable(rig)
-
-
-def test_a_recursion_error_is_never_swallowed(rig: _Rig) -> None:
-    rig.configure(None, redact=_scrub)
-    rig.monkeypatch.setattr(sys, "stderr", _Stderr(RecursionError))
-    with pytest.raises(RecursionError):
-        _unwritable(rig)
-
-
-# ── levels, and the server's own loggers ──
-
-
-@pytest.mark.parametrize(
-    ("level", "expected"),
-    [("debug", 10), (" 35 ", 35), (40, 40), ("no such level", 20), (None, 30)],
-)
-def test_the_root_level_is_a_name_or_a_number_else_the_environments(
-    rig: _Rig, level: str | int | None, expected: int
-) -> None:
-    rig.monkeypatch.setenv("LOG_LEVEL", "warning")
-    rig.configure(None, level=level)
-    assert logging.getLogger().level == expected
-
-
-@pytest.mark.parametrize(
-    ("given", "expected"),
-    [
-        ('{"luxarch.logging_contract.one": "ERROR"}', 40),
-        ('{"luxarch.logging_contract.one": true}', 10),
-        ('["luxarch.logging_contract.one"]', 10),
-        ("not json", 10),
-        ("", 10),
-    ],
-)
-def test_the_environments_module_levels_are_over_the_codes_and_a_malformed_one_is_skipped(
-    rig: _Rig, given: str, expected: int
-) -> None:
-    rig.monkeypatch.setenv("LOG_MODULE_LEVELS", given)
-    rig.configure(None, levels={"luxarch.logging_contract.one": "DEBUG"})
-    assert logging.getLogger("luxarch.logging_contract.one").level == expected
-
-
-@pytest.mark.parametrize("name", ["uvicorn.access", "gunicorn.access"])
-def test_an_access_log_goes_through_the_module_unless_the_server_turned_it_off(
-    rig: _Rig, name: str
-) -> None:
-    server = logging.getLogger(name)
-    rig.monkeypatch.setattr(server, "handlers", [rig.probe])
-    rig.monkeypatch.setattr(server, "propagate", False)
-    rig.configure(None)
-    assert server.handlers == [] and server.propagate is True
-    server.propagate = False  # no handler and no propagation: `--no-access-log`
-    rig.configure(None)
-    assert server.handlers == [] and server.propagate is False

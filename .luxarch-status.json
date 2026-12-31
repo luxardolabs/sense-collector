@@ -1,6 +1,6 @@
 {
   "guard": "luxarch",
-  "guard_version": "0.390.0",
+  "guard_version": "0.393.0",
   "repo": "/repo",
   "targets": [
     {
@@ -828,7 +828,7 @@
       {
         "rule": "repo.images_on_fleet_line",
         "status": "PASS",
-        "since": "0.282.0",
+        "since": "0.392.0",
         "violations": 0,
         "crashed": false,
         "deferred": false,
@@ -1021,6 +1021,19 @@
         "example": ""
       },
       {
+        "rule": "repo.database_backed_up",
+        "status": "INERT",
+        "since": "0.393.0",
+        "violations": 0,
+        "crashed": false,
+        "deferred": false,
+        "inert": true,
+        "inert_reason": "no deployed compose stack runs a production Postgres server",
+        "unjudged": [],
+        "fix": "",
+        "example": ""
+      },
+      {
         "rule": "repo.compose_no_source_mounts",
         "status": "INERT",
         "since": "0.376.0",
@@ -1048,15 +1061,15 @@
       },
       {
         "rule": "repo.front_upstream_pinned",
-        "status": "INERT",
+        "status": "FAIL",
         "since": "0.390.0",
-        "violations": 0,
+        "violations": 2,
         "crashed": false,
         "deferred": false,
-        "inert": true,
-        "inert_reason": "no compose service runs a proxy on a network other projects' containers join \u2014 nothing to check",
+        "inert": false,
+        "inert_reason": "",
         "unjudged": [],
-        "fix": "",
+        "fix": "Pin the app on a network only it and its front join (`<app>_front`, the app at `.11`, the front at `.10`), proxy to that address, and take the front off any shared network it does not need. An app that joins one itself reaches its database and cache at their pins on the stack's own network. The form: --doc FLEET-BUILD-DEPLOY-STANDARD, \"The front network\". --playbook compose-hygiene",
         "example": ""
       },
       {
@@ -1107,6 +1120,19 @@
         "deferred": false,
         "inert": false,
         "inert_reason": "",
+        "unjudged": [],
+        "fix": "",
+        "example": ""
+      },
+      {
+        "rule": "repo.browser_smoke_wired",
+        "status": "INERT",
+        "since": "0.393.0",
+        "violations": 0,
+        "crashed": false,
+        "deferred": false,
+        "inert": true,
+        "inert_reason": "no fastapi-web or static-web target: there are no pages to open in a browser",
         "unjudged": [],
         "fix": "",
         "example": ""
@@ -1242,6 +1268,19 @@
         "example": ""
       },
       {
+        "rule": "repo.migration_lock_waits_bounded",
+        "status": "INERT",
+        "since": "0.393.0",
+        "violations": 0,
+        "crashed": false,
+        "deferred": false,
+        "inert": true,
+        "inert_reason": "no alembic env.py that calls context.configure(...): no migration runs here",
+        "unjudged": [],
+        "fix": "",
+        "example": ""
+      },
+      {
         "rule": "repo.migrations_run_at_deploy",
         "status": "INERT",
         "since": "0.378.0",
@@ -1361,19 +1400,19 @@
     ],
     "summary": {
       "PASS": 76,
-      "FAIL": 0,
+      "FAIL": 1,
       "XFAIL": 0,
       "XPASS": 0,
-      "INERT": 15
+      "INERT": 17
     }
   },
   "summary": {
     "PASS": 86,
-    "FAIL": 0,
+    "FAIL": 1,
     "XFAIL": 0,
     "XPASS": 0,
-    "INERT": 17
+    "INERT": 19
   },
-  "commit": "3cc914e08bc9e737b48573f40b57510ca7b370d3",
-  "generated_at": "2026-12-25T02:56:34Z"
+  "commit": "008fc5e8a2b4bb48f9093582b3a4d40571cd8c5d",
+  "generated_at": "2026-12-31T00:14:34Z"
 }
