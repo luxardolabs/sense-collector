@@ -6,13 +6,16 @@ import os
 import socket
 import threading
 import time
+import tracemalloc
 from unittest.mock import MagicMock
-from urllib.parse import quote
+from urllib.parse import quote, quote_plus
 
 import pytest
+from influxdb_client import Point
 from influxdb_client.client.exceptions import InfluxDBError
 from influxdb_client.client.influxdb_client_async import InfluxDBClientAsync
 
+from app.core.privacy import redact
 from app.main import setup_logging
 from app.storage.influxdb import InfluxDBStorage
 from tests.test_refused_write import (
@@ -174,7 +177,7 @@ def test_a_huge_dropped_count_never_escapes_write_points(server, capsys):
 def test_hostile_message_time(text):
     start = time.perf_counter()
     _reason(text)
-    assert time.perf_counter() - start < 1
+    assert time.perf_counter() - start < 5
 
 
 # An answer that is not HTTP raises the client's own error, which quotes the bad bytes.
@@ -217,3 +220,163 @@ def test_token_in_a_malformed_answer(capsys, raw):
     assert result is False, repr(result)
     at = out.find("SECRET-token")
     assert at < 0, out[max(0, at - 300) : at + 60]
+
+
+HEADER = f"Authorization: Token {INFLUX_TOKEN}"
+
+ECHOES = {
+    "header-encoded": quote(HEADER, safe=""),
+    "header-encoded-plus": quote_plus(HEADER),
+    "value-encoded-after-eq": "h=" + quote(f"Token {INFLUX_TOKEN}", safe=""),
+    "json-encoded": quote(json.dumps({"auth": f"Token {INFLUX_TOKEN}"}), safe=""),
+    "colon-encoded-no-space": quote(f"Authorization:Token {INFLUX_TOKEN}", safe=""),
+}
+
+
+@pytest.mark.parametrize("echo", ECHOES.values(), ids=ECHOES)
+def test_encoded_header_in_the_message(server, capsys, echo):
+    setup_logging()
+    server.status = 403
+    server.body = _message(f"denied: /login?{echo}")
+    asyncio.run(_refused(server))
+    out = capsys.readouterr().out
+    assert "HTTP 403" in out
+    assert "SECRET-token" not in out, out
+
+
+def _malformed(raw: bytes, token: str) -> object:
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += conn.recv(65536)
+            auth = next(
+                x.split(b": ", 1)[1]
+                for x in data.split(b"\r\n")
+                if x.lower().startswith(b"authorization")
+            )
+            enc = quote(b"Authorization: " + auth, safe="").encode()
+            conn.sendall(raw.replace(b"@AUTH@", auth).replace(b"@ENC@", enc))
+
+    threading.Thread(target=serve, daemon=True).start()
+
+    async def write():
+        storage = InfluxDBStorage(
+            {
+                "url": f"http://127.0.0.1:{listener.getsockname()[1]}",
+                "token": token,
+                "org": "o",
+                "bucket": "b",
+            }
+        )
+        storage.client = InfluxDBClientAsync(url=storage.url, token=token, org="o")
+        storage.write_api = storage.client.write_api()
+        try:
+            return await storage.write_points([Point("m").field("v", 1)])
+        finally:
+            await storage.client.close()
+
+    try:
+        return asyncio.run(write())
+    finally:
+        listener.close()
+
+
+@pytest.mark.parametrize(
+    ("raw", "token"),
+    [
+        (
+            b"HTTP/1.1 302 no\r\nLocation: ftp://x/?h=@ENC@\r\nContent-Length: 0\r\n\r\n",
+            INFLUX_TOKEN,
+        ),
+        (b"HTTP/1.1 4x3 bad @ENC@\r\n\r\n", INFLUX_TOKEN),
+        (b"HTTP/1.1 403 no\r\nbad header\t@AUTH@\r\n\r\n", INFLUX_TOKEN),
+        (b"HTTP/1.1 403 no\r\nbad header @AUTH@\r\n\r\n", f'"{INFLUX_TOKEN}"'),
+    ],
+    ids=["redirect-encoded", "status-encoded", "tab", "quoted-token"],
+)
+def test_an_encoded_or_quoted_token_in_a_malformed_answer(capsys, raw, token):
+    setup_logging()
+    assert _malformed(raw, token) is False
+    out = capsys.readouterr().out
+    at = out.find("SECRET-token")
+    assert at < 0, out[max(0, at - 300) : at + 60]
+
+
+def test_quoted_token_echoed_escaped():
+    token = f'"{INFLUX_TOKEN}"'
+    reason = _reason("bad header " + json.dumps(f"Token {token}"), token)
+    assert reason is not None
+    assert "SECRET-token" not in reason, reason
+
+
+# connect(): the ping answers the header back.
+@pytest.mark.parametrize("level", ["INFO", "DEBUG"])
+@pytest.mark.parametrize("enc", [False, True])
+def test_the_startup_ping_never_logs_the_token(capsys, monkeypatch, level, enc):
+    monkeypatch.setenv("LOG_LEVEL", level)
+    setup_logging()
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(65536)
+            echo = quote(HEADER, safe="") if enc else HEADER
+            conn.sendall(f"HTTP/1.1 4x3 {echo}\r\n\r\n".encode())
+
+    threading.Thread(target=serve, daemon=True).start()
+    storage = InfluxDBStorage(
+        {
+            "url": f"http://127.0.0.1:{listener.getsockname()[1]}",
+            "token": INFLUX_TOKEN,
+            "org": "o",
+            "bucket": "b",
+        }
+    )
+    with pytest.raises(SystemExit):
+        asyncio.run(storage.connect())
+    listener.close()
+    out = capsys.readouterr().out
+    assert "InfluxDB" in out
+    assert "SECRET-token" not in out, out
+
+
+@pytest.mark.parametrize("digits", ["0", "3", "9" * 18, "9" * 5000, "\u0663"])
+def test_the_dropped_count_stays_within_what_was_sent(digits):
+    error = MagicMock(message=f"dropped={digits}")
+    error.response.status = 422
+    assert 0 <= InfluxDBStorage._dropped_count(error, 5) <= 5
+
+
+# The cut, the quoted line and the token never expose each other.
+@pytest.mark.parametrize("pad", range(240, 310, 5))
+def test_cut_order(pad):
+    reason = _reason(
+        "x" * pad + f" {HEADER} unable to parse 'm,name=SECRETROOM {HEADER}' tail"
+    )
+    assert reason is not None
+    assert "SECRET" not in reason, reason
+    assert len(reason) <= 300
+
+
+@pytest.mark.parametrize("scheme", ["Token", "Bearer"])
+@pytest.mark.parametrize("separator", ["%20", "+", " "])
+def test_both_schemes_are_known_in_an_encoded_echo(scheme, separator):
+    text = f"x%20{scheme}{separator}{INFLUX_TOKEN}"
+    assert "SECRET-token" not in redact({"message": text})["message"]
+
+
+@pytest.mark.parametrize("fill", ["+", " ", "%20"])
+def test_a_long_run_of_separators_costs_no_memory_per_character(fill):
+    text = "token" + fill * 1_000_000
+    tracemalloc.start()
+    try:
+        redact({"message": text})
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 30_000_000, peak

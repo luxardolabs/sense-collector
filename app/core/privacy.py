@@ -23,9 +23,12 @@ from collections.abc import Mapping
 from typing import Any
 
 _TOKEN = re.compile(r"(access_token=)[^&\s\"'<>]+")
-_BEARER = re.compile(r"(\bbearer\s+)[^\s\"'<>,;}\]]+", re.IGNORECASE)
-# A URL in an error writes the space as %20 or `+`.
-_INFLUX = re.compile(r"(\btoken(?:\s|%20|\+)+)[^\s\"'<>,;}\]]{16,}", re.IGNORECASE)
+# A scheme word is matched inside a longer one: an encoded header reads `%20Token%20...`, an
+# error's repr `\tToken ...`. The separator is possessive, so a long run of them stores nothing.
+_SEPARATOR = r"(?:\s|%20|\+)++[\"'\\]*"
+_VALUE = r"[^\s\"'<>,;}\]]"
+_BEARER = re.compile(rf"(bearer{_SEPARATOR}){_VALUE}+", re.IGNORECASE)
+_INFLUX = re.compile(rf"(token{_SEPARATOR}){_VALUE}{{16,}}", re.IGNORECASE)
 # C0, DEL and C1, plus the Unicode line and paragraph separators: str.splitlines() and many
 # log viewers break lines on U+2028/U+2029/NEL too, and U+009B is an 8-bit CSI. A lone
 # surrogate (valid in JSON, not in UTF-8) would make the whole line fail to encode and vanish.
